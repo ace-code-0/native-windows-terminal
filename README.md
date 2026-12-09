@@ -62,18 +62,18 @@ NWT focuses on the desktop experience:
 
 ## Technology Status
 
-- Language: Rust.
-- Platform: Windows.
-- Windowing: under investigation.
+- Language: Rust (2024 edition).
+- Platform: Windows (`windows` crate v0.58, Per-Monitor V2 DPI aware).
+- Windowing: Pure Win32 API with DWM custom title bar (`WM_NCCALCSIZE` / `WM_NCHITTEST` + Windows 11 Snap integration).
+- Renderer: GDI with manual double-buffering (`Memory DC` + `BitBlt`) for UI chrome; terminal grid renderer under investigation.
 - Terminal backend: under investigation.
 - VT implementation: under investigation.
-- Renderer: undecided.
 - PTY: Windows ConPTY is the primary candidate.
 
 See [Architecture](docs/ARCHITECTURE.md) and [Plan](PLAN.md).
 
 ## Development Status
 
-Early research and prototype planning.
-
-No production features are implemented yet.
+- **Phase 2 (Native Window Prototype)**: Completed — native Win32 window, DWM dark custom frame, and custom caption buttons.
+- **Phase 3 (Tab Prototype)**: Completed — browser-style tab strip with content-based adaptive widths, constrained shrinking, single-tab auto-hide, and flicker-free drag reordering.
+- **Next**: Phase 4 — Windows ConPTY session integration and PowerShell 7 process I/O.
