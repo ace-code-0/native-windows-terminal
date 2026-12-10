@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod tabs;
+mod ui;
 mod window;
 
 use windows::Win32::UI::{

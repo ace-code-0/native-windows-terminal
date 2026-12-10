@@ -1,4 +1,5 @@
 use crate::tabs::{TabHit, TabStrip, create_ui_font};
+use crate::ui::Dpi;
 use windows::{
     Win32::{
         Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -17,19 +18,19 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Controls::MARGINS,
+            HiDpi::GetSystemMetricsForDpi,
             Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
             WindowsAndMessaging::{
                 CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetClientRect,
-                GetSystemMetrics, GetWindowLongPtrW, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON,
-                HTMINBUTTON, HTTOP, IDC_ARROW, IsIconic, IsZoomed, LoadCursorW, NCCALCSIZE_PARAMS,
-                PostMessageW, PostQuitMessage, RegisterClassExW, SC_CLOSE, SC_MAXIMIZE,
-                SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYFRAME, SW_SHOW, SWP_FRAMECHANGED,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
-                SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_CREATE,
-                WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-                WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-                WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW,
-                WS_OVERLAPPEDWINDOW,
+                GetWindowLongPtrW, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP,
+                IDC_ARROW, IsIconic, IsZoomed, LoadCursorW, NCCALCSIZE_PARAMS, PostMessageW,
+                PostQuitMessage, RegisterClassExW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE,
+                SM_CXPADDEDBORDER, SM_CYFRAME, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+                WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
+                WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE,
+                WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+                WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
             },
         },
     },
@@ -37,7 +38,7 @@ use windows::{
 };
 
 pub const TITLEBAR_HEIGHT: i32 = 40;
-const CAPTION_BTN_WIDTH: i32 = 52;
+const CAPTION_BTN_WIDTH: i32 = 46;
 const TOP_RESIZE_BORDER: i32 = 6;
 
 struct WindowState {
@@ -123,13 +124,14 @@ unsafe fn update_dwm_frame(hwnd: HWND) {
 
 unsafe fn invalidate_titlebar(hwnd: HWND) {
     unsafe {
+        let dpi = Dpi::for_window(hwnd);
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
         let title_rect = RECT {
             left: 0,
             top: 0,
             right: client.right,
-            bottom: TITLEBAR_HEIGHT,
+            bottom: dpi.px(TITLEBAR_HEIGHT),
         };
         let _ = InvalidateRect(hwnd, Some(&title_rect), false);
     }
@@ -137,6 +139,7 @@ unsafe fn invalidate_titlebar(hwnd: HWND) {
 
 unsafe fn caption_hit(hwnd: HWND, lparam: LPARAM) -> u32 {
     unsafe {
+        let dpi = Dpi::for_window(hwnd);
         let x = (lparam.0 & 0xFFFF) as i16 as i32;
         let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
 
@@ -149,14 +152,14 @@ unsafe fn caption_hit(hwnd: HWND, lparam: LPARAM) -> u32 {
         let top = if IsZoomed(hwnd).as_bool() {
             0
         } else {
-            TOP_RESIZE_BORDER
+            dpi.px(TOP_RESIZE_BORDER)
         };
 
-        if x < 0 || x >= rect.right || y < top || y >= TITLEBAR_HEIGHT {
+        if x < 0 || x >= rect.right || y < top || y >= dpi.px(TITLEBAR_HEIGHT) {
             return 0;
         }
 
-        match (rect.right - 1 - x) / CAPTION_BTN_WIDTH {
+        match (rect.right - 1 - x) / dpi.px(CAPTION_BTN_WIDTH) {
             0 => HTCLOSE,
             1 => HTMAXBUTTON,
             2 => HTMINBUTTON,
@@ -172,6 +175,7 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     unsafe {
+        let dpi = Dpi::for_window(hwnd);
         match msg {
             WM_CREATE => {
                 let state = Box::new(WindowState::new());
@@ -191,6 +195,36 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_ERASEBKGND => LRESULT(1),
+
+            WM_DPICHANGED => {
+                if let Some(state) = get_state(hwnd) {
+                    state.tab_strip.end_drag();
+                    state.tab_strip.set_hovered(TabHit::None);
+                    state.pressed_caption_btn = 0;
+                    state.hovered_caption_btn = 0;
+                }
+
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+
+                let rect = *(lparam.0 as *const RECT);
+
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+
+                update_dwm_frame(hwnd);
+                let _ = InvalidateRect(hwnd, None, false);
+
+                LRESULT(0)
+            }
 
             WM_SIZE => {
                 update_dwm_frame(hwnd);
@@ -214,8 +248,8 @@ unsafe extern "system" fn wnd_proc(
                     let _ = DefWindowProcW(hwnd, WM_NCCALCSIZE, wparam, lparam);
 
                     if IsZoomed(hwnd).as_bool() {
-                        let frame_y =
-                            GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                        let frame_y = GetSystemMetricsForDpi(SM_CYFRAME, dpi.value())
+                            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi.value());
                         params.rgrc[0].top = original_top + frame_y;
                     } else {
                         params.rgrc[0].top = original_top;
@@ -240,19 +274,19 @@ unsafe extern "system" fn wnd_proc(
                 let mut client_rect = RECT::default();
                 let _ = GetClientRect(hwnd, &mut client_rect);
 
-                if !IsZoomed(hwnd).as_bool() && pt.y >= 0 && pt.y < TOP_RESIZE_BORDER {
+                if !IsZoomed(hwnd).as_bool() && pt.y >= 0 && pt.y < dpi.px(TOP_RESIZE_BORDER) {
                     return LRESULT(HTTOP as isize);
                 }
 
-                if pt.y >= 0 && pt.y < TITLEBAR_HEIGHT {
+                if pt.y >= 0 && pt.y < dpi.px(TITLEBAR_HEIGHT) {
                     let right = client_rect.right;
-                    if pt.x >= right - CAPTION_BTN_WIDTH {
+                    if pt.x >= right - dpi.px(CAPTION_BTN_WIDTH) {
                         return LRESULT(HTCLOSE as isize);
                     }
-                    if pt.x >= right - CAPTION_BTN_WIDTH * 2 {
+                    if pt.x >= right - dpi.px(CAPTION_BTN_WIDTH) * 2 {
                         return LRESULT(HTMAXBUTTON as isize);
                     }
-                    if pt.x >= right - CAPTION_BTN_WIDTH * 3 {
+                    if pt.x >= right - dpi.px(CAPTION_BTN_WIDTH) * 3 {
                         return LRESULT(HTMINBUTTON as isize);
                     }
 
@@ -316,7 +350,7 @@ unsafe extern "system" fn wnd_proc(
                     let changed_caption = state.hovered_caption_btn != 0;
                     state.hovered_caption_btn = 0;
 
-                    let hit = if y >= 0 && y < TITLEBAR_HEIGHT {
+                    let hit = if y >= 0 && y < dpi.px(TITLEBAR_HEIGHT) {
                         state.tab_strip.hit_test(x, y)
                     } else {
                         TabHit::None
@@ -334,7 +368,7 @@ unsafe extern "system" fn wnd_proc(
                 if let Some(state) = get_state(hwnd) {
                     let x = (lparam.0 & 0xFFFF) as i16 as i32;
                     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                    if y >= 0 && y < TITLEBAR_HEIGHT {
+                    if y >= 0 && y < dpi.px(TITLEBAR_HEIGHT) {
                         match state.tab_strip.hit_test(x, y) {
                             TabHit::NewTab => {
                                 state.tab_strip.add_default_tab();
@@ -472,6 +506,7 @@ unsafe extern "system" fn wnd_proc(
 
 unsafe fn paint_window(hwnd: HWND) {
     unsafe {
+        let dpi = Dpi::for_window(hwnd);
         let mut ps = PAINTSTRUCT::default();
         let screen_hdc = BeginPaint(hwnd, &mut ps);
 
@@ -489,7 +524,7 @@ unsafe fn paint_window(hwnd: HWND) {
         let body_brush = CreateSolidBrush(COLORREF(0x0017_1412));
         let body_rect = RECT {
             left: 0,
-            top: TITLEBAR_HEIGHT,
+            top: dpi.px(TITLEBAR_HEIGHT),
             right: width,
             bottom: height,
         };
@@ -502,28 +537,30 @@ unsafe fn paint_window(hwnd: HWND) {
             left: 0,
             top: 0,
             right: width,
-            bottom: TITLEBAR_HEIGHT,
+            bottom: dpi.px(TITLEBAR_HEIGHT),
         };
         FillRect(hdc, &title_rect, title_brush);
         let _ = DeleteObject(title_brush);
 
         // 3. 布局并绘制标签页条 + 主区域调试状态文本
-        let caption_left = width - CAPTION_BTN_WIDTH * 3;
+        let caption_left = width - dpi.px(CAPTION_BTN_WIDTH) * 3;
         if let Some(state) = get_state(hwnd) {
-            state.tab_strip.layout(hdc, caption_left, TITLEBAR_HEIGHT);
+            state
+                .tab_strip
+                .layout(hdc, caption_left, dpi.px(TITLEBAR_HEIGHT), dpi);
             state.tab_strip.paint(hdc);
 
             let active = state.tab_strip.active_tab();
             let status = format!("Active Session [Tab #{}]: {}", active.id.0, active.title);
-            let font = create_ui_font(-18);
+            let font = create_ui_font(dpi.px(-18));
             let old_font = SelectObject(hdc, font);
             let _ = SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, COLORREF(0x007A_7A7A));
             let mut status_rect = RECT {
-                left: 16,
-                top: TITLEBAR_HEIGHT + 16,
-                right: width - 16,
-                bottom: TITLEBAR_HEIGHT + 44,
+                left: dpi.px(16),
+                top: dpi.px(TITLEBAR_HEIGHT + 16),
+                right: width - dpi.px(16),
+                bottom: dpi.px(TITLEBAR_HEIGHT + 44),
             };
             let mut wide: Vec<u16> = status.encode_utf16().collect();
             let _ = DrawTextW(
@@ -538,7 +575,7 @@ unsafe fn paint_window(hwnd: HWND) {
 
         // 4. 系统三按钮悬停背景与矢量图标
         let hovered = get_state(hwnd).map(|s| s.hovered_caption_btn).unwrap_or(0);
-        let pen = CreatePen(PS_SOLID, 1, COLORREF(0x00E6_E6E6));
+        let pen = CreatePen(PS_SOLID, dpi.px(1), COLORREF(0x00E6_E6E6));
         let old_pen = SelectObject(hdc, pen);
 
         let buttons = [
@@ -549,10 +586,10 @@ unsafe fn paint_window(hwnd: HWND) {
 
         for (idx, hit_code, hover_color) in buttons {
             let r = RECT {
-                left: width - CAPTION_BTN_WIDTH * idx,
+                left: width - dpi.px(CAPTION_BTN_WIDTH) * idx,
                 top: 0,
-                right: width - CAPTION_BTN_WIDTH * (idx - 1),
-                bottom: TITLEBAR_HEIGHT,
+                right: width - dpi.px(CAPTION_BTN_WIDTH) * (idx - 1),
+                bottom: dpi.px(TITLEBAR_HEIGHT),
             };
             if hovered == hit_code {
                 let hover_brush = CreateSolidBrush(hover_color);
@@ -565,21 +602,21 @@ unsafe fn paint_window(hwnd: HWND) {
 
             match hit_code {
                 HTMINBUTTON => {
-                    let _ = MoveToEx(hdc, cx - 6, cy, None);
-                    let _ = LineTo(hdc, cx + 7, cy);
+                    let _ = MoveToEx(hdc, cx - dpi.px(6), cy, None);
+                    let _ = LineTo(hdc, cx + dpi.px(7), cy);
                 }
                 HTMAXBUTTON => {
-                    let _ = MoveToEx(hdc, cx - 6, cy - 6, None);
-                    let _ = LineTo(hdc, cx + 6, cy - 6);
-                    let _ = LineTo(hdc, cx + 6, cy + 6);
-                    let _ = LineTo(hdc, cx - 6, cy + 6);
-                    let _ = LineTo(hdc, cx - 6, cy - 6);
+                    let _ = MoveToEx(hdc, cx - dpi.px(6), cy - dpi.px(6), None);
+                    let _ = LineTo(hdc, cx + dpi.px(6), cy - dpi.px(6));
+                    let _ = LineTo(hdc, cx + dpi.px(6), cy + dpi.px(6));
+                    let _ = LineTo(hdc, cx - dpi.px(6), cy + dpi.px(6));
+                    let _ = LineTo(hdc, cx - dpi.px(6), cy - dpi.px(6));
                 }
                 HTCLOSE => {
-                    let _ = MoveToEx(hdc, cx - 6, cy - 6, None);
-                    let _ = LineTo(hdc, cx + 7, cy + 7);
-                    let _ = MoveToEx(hdc, cx + 6, cy - 6, None);
-                    let _ = LineTo(hdc, cx - 7, cy + 7);
+                    let _ = MoveToEx(hdc, cx - dpi.px(6), cy - dpi.px(6), None);
+                    let _ = LineTo(hdc, cx + dpi.px(7), cy + dpi.px(7));
+                    let _ = MoveToEx(hdc, cx + dpi.px(6), cy - dpi.px(6), None);
+                    let _ = LineTo(hdc, cx - dpi.px(7), cy + dpi.px(7));
                 }
                 _ => {}
             }
