@@ -1,3 +1,5 @@
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
 use crate::tabs::{TabHit, TabStrip, create_ui_font};
 use crate::ui::Dpi;
 use windows::{
@@ -44,6 +46,7 @@ const TOP_RESIZE_BORDER: i32 = 6;
 struct WindowState {
     hovered_caption_btn: u32,
     pressed_caption_btn: u32,
+    pressed_tab_btn: TabHit,
     tab_strip: TabStrip,
 }
 
@@ -52,6 +55,7 @@ impl WindowState {
         Self {
             hovered_caption_btn: 0,
             pressed_caption_btn: 0,
+            pressed_tab_btn: TabHit::None,
             tab_strip: TabStrip::new(),
         }
     }
@@ -168,6 +172,90 @@ unsafe fn caption_hit(hwnd: HWND, lparam: LPARAM) -> u32 {
     }
 }
 
+unsafe fn show_tab_menu(hwnd: HWND) {
+    use windows::{
+        Win32::{
+            Graphics::Gdi::ClientToScreen,
+            UI::WindowsAndMessaging::{
+                AppendMenuW, CreatePopupMenu, DestroyMenu, MF_CHECKED, MF_STRING, MF_UNCHECKED,
+                TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu,
+            },
+        },
+        core::PCWSTR,
+    };
+
+    unsafe {
+        let Some(state) = get_state(hwnd) else {
+            return;
+        };
+
+        let items = state.tab_strip.menu_items();
+        let rect = state.tab_strip.overflow_rect();
+
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+
+        for (idx, (_, title, active)) in items.iter().enumerate() {
+            let label = format!("{}  {}", idx + 1, title.replace('&', "&&"));
+            let wide: Vec<u16> = label.encode_utf16().chain([0]).collect();
+
+            let flags = MF_STRING | if *active { MF_CHECKED } else { MF_UNCHECKED };
+
+            let _ = AppendMenuW(menu, flags, idx + 1, PCWSTR(wide.as_ptr()));
+        }
+
+        let mut point = POINT {
+            x: rect.left,
+            y: rect.bottom,
+        };
+
+        let _ = ClientToScreen(hwnd, &mut point);
+
+        // No WindowState borrow across the modal menu loop.
+        let selected = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            None,
+        )
+        .0;
+
+        let _ = DestroyMenu(menu);
+
+        if selected > 0 {
+            if let Some((id, _, _)) = items.get(selected as usize - 1) {
+                if let Some(state) = get_state(hwnd) {
+                    state.tab_strip.select_id(*id);
+                    state.tab_strip.set_hovered(TabHit::None);
+                }
+
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+    }
+}
+
+unsafe fn track_tab_mouse_leave(hwnd: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    };
+
+    unsafe {
+        let mut event = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: hwnd,
+            dwHoverTime: 0,
+        };
+
+        let _ = TrackMouseEvent(&mut event);
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -198,6 +286,10 @@ unsafe extern "system" fn wnd_proc(
 
             WM_DPICHANGED => {
                 if let Some(state) = get_state(hwnd) {
+                    state.pressed_tab_btn = TabHit::None;
+                    state.tab_strip.finish_closing();
+                }
+                if let Some(state) = get_state(hwnd) {
                     state.tab_strip.end_drag();
                     state.tab_strip.set_hovered(TabHit::None);
                     state.pressed_caption_btn = 0;
@@ -224,6 +316,17 @@ unsafe extern "system" fn wnd_proc(
                 let _ = InvalidateRect(hwnd, None, false);
 
                 LRESULT(0)
+            }
+
+            windows::Win32::UI::WindowsAndMessaging::WM_GETMINMAXINFO => {
+                use windows::Win32::UI::WindowsAndMessaging::MINMAXINFO;
+
+                let result = DefWindowProcW(hwnd, msg, wparam, lparam);
+                let info = &mut *(lparam.0 as *mut MINMAXINFO);
+
+                info.ptMinTrackSize.x = info.ptMinTrackSize.x.max(Dpi::for_window(hwnd).px(300));
+
+                result
             }
 
             WM_SIZE => {
@@ -304,6 +407,11 @@ unsafe extern "system" fn wnd_proc(
 
             WM_NCMOUSEMOVE => {
                 if let Some(state) = get_state(hwnd) {
+                    if state.tab_strip.finish_closing() {
+                        invalidate_titlebar(hwnd);
+                    }
+                }
+                if let Some(state) = get_state(hwnd) {
                     let tracked = match wparam.0 as u32 {
                         HTMINBUTTON | HTMAXBUTTON | HTCLOSE => wparam.0 as u32,
                         _ => 0,
@@ -355,7 +463,9 @@ unsafe extern "system" fn wnd_proc(
                     } else {
                         TabHit::None
                     };
-                    let changed_tab = state.tab_strip.set_hovered(hit);
+                    let relayout = hit == TabHit::None && state.tab_strip.finish_closing();
+
+                    let changed_tab = state.tab_strip.set_hovered(hit) || relayout;
 
                     if changed_caption || changed_tab {
                         invalidate_titlebar(hwnd);
@@ -365,14 +475,23 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_LBUTTONDOWN => {
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+                if y >= dpi.px(TITLEBAR_HEIGHT) {
+                    if let Some(state) = get_state(hwnd) {
+                        if state.tab_strip.finish_closing() {
+                            invalidate_titlebar(hwnd);
+                        }
+                    }
+                }
                 if let Some(state) = get_state(hwnd) {
                     let x = (lparam.0 & 0xFFFF) as i16 as i32;
                     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                     if y >= 0 && y < dpi.px(TITLEBAR_HEIGHT) {
                         match state.tab_strip.hit_test(x, y) {
                             TabHit::NewTab => {
-                                state.tab_strip.add_default_tab();
-                                let _ = InvalidateRect(hwnd, None, false);
+                                state.pressed_tab_btn = TabHit::NewTab;
+                                SetCapture(hwnd);
                                 return LRESULT(0);
                             }
                             TabHit::Tab(idx) => {
@@ -383,8 +502,12 @@ unsafe extern "system" fn wnd_proc(
                                 return LRESULT(0);
                             }
                             TabHit::CloseTab(idx) => {
-                                state.tab_strip.close_tab(idx);
-                                let _ = InvalidateRect(hwnd, None, false);
+                                state.pressed_tab_btn = TabHit::CloseTab(idx);
+                                SetCapture(hwnd);
+                                return LRESULT(0);
+                            }
+                            TabHit::Overflow => {
+                                show_tab_menu(hwnd);
                                 return LRESULT(0);
                             }
                             TabHit::None => {}
@@ -395,6 +518,40 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_LBUTTONUP => {
+                let button = get_state(hwnd)
+                    .map(|state| std::mem::replace(&mut state.pressed_tab_btn, TabHit::None))
+                    .unwrap_or(TabHit::None);
+
+                if button != TabHit::None {
+                    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+                    if let Some(state) = get_state(hwnd) {
+                        let hit = state.tab_strip.hit_test(x, y);
+
+                        if hit == button {
+                            match button {
+                                TabHit::NewTab => {
+                                    state.tab_strip.add_default_tab();
+                                }
+                                TabHit::CloseTab(idx) => {
+                                    state.tab_strip.close_tab(idx);
+                                }
+                                _ => {}
+                            }
+
+                            let hit = state.tab_strip.hit_test(x, y);
+                            state.tab_strip.set_hovered(hit);
+                        }
+                    }
+
+                    let _ = ReleaseCapture();
+                    track_tab_mouse_leave(hwnd);
+                    let _ = InvalidateRect(hwnd, None, false);
+
+                    return LRESULT(0);
+                }
+
                 let pressed = get_state(hwnd)
                     .map(|state| std::mem::take(&mut state.pressed_caption_btn))
                     .unwrap_or(0);
@@ -440,6 +597,9 @@ unsafe extern "system" fn wnd_proc(
 
             WM_CAPTURECHANGED => {
                 if let Some(state) = get_state(hwnd) {
+                    state.pressed_tab_btn = TabHit::None;
+                }
+                if let Some(state) = get_state(hwnd) {
                     if state.pressed_caption_btn != 0 {
                         state.pressed_caption_btn = 0;
                         state.hovered_caption_btn = 0;
@@ -479,6 +639,16 @@ unsafe extern "system" fn wnd_proc(
                 HTMINBUTTON | HTMAXBUTTON | HTCLOSE => LRESULT(0),
                 _ => DefWindowProcW(hwnd, msg, wparam, lparam),
             },
+
+            WM_MOUSELEAVE => {
+                if let Some(state) = get_state(hwnd) {
+                    state.tab_strip.finish_closing();
+                    state.tab_strip.set_hovered(TabHit::None);
+                }
+
+                invalidate_titlebar(hwnd);
+                LRESULT(0)
+            }
 
             WM_PAINT => {
                 paint_window(hwnd);

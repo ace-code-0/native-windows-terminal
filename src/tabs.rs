@@ -1,3 +1,5 @@
+mod layout;
+
 use crate::ui::Dpi;
 use windows::{
     Win32::{
@@ -61,6 +63,7 @@ pub enum TabHit {
     Tab(usize),
     CloseTab(usize),
     NewTab,
+    Overflow,
 }
 
 #[derive(Debug, Clone)]
@@ -88,7 +91,11 @@ pub struct TabStrip {
     drag: Option<DragState>,
     cached_tabs: Vec<TabRects>,
     cached_new_btn: RECT,
+    cached_overflow: RECT,
+    visible: std::ops::Range<usize>,
     strip_right_limit: i32,
+    closing: bool,
+    layout_size: (i32, i32, u32),
 }
 
 impl TabStrip {
@@ -103,10 +110,32 @@ impl TabStrip {
             drag: None,
             cached_tabs: Vec::new(),
             cached_new_btn: RECT::default(),
+            cached_overflow: RECT::default(),
+            visible: 0..0,
             strip_right_limit: 400,
+            closing: false,
+            layout_size: (0, 0, 0),
         };
         strip.add_tab("PowerShell 7");
         strip
+    }
+
+    pub fn menu_items(&self) -> Vec<(TabId, String, bool)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(idx, tab)| (tab.id, tab.title.clone(), idx == self.active_idx))
+            .collect()
+    }
+
+    pub fn overflow_rect(&self) -> RECT {
+        self.cached_overflow
+    }
+
+    pub fn select_id(&mut self, id: TabId) {
+        if let Some(idx) = self.tabs.iter().position(|tab| tab.id == id) {
+            self.select_tab(idx);
+        }
     }
 
     pub fn active_tab(&self) -> &Tab {
@@ -129,6 +158,7 @@ impl TabStrip {
     }
 
     pub fn add_tab(&mut self, title: &str) {
+        self.finish_closing();
         let id = TabId(self.next_id);
         self.next_id += 1;
         self.next_seq += 1;
@@ -143,14 +173,59 @@ impl TabStrip {
         if self.tabs.len() <= 1 || idx >= self.tabs.len() {
             return;
         }
+
         self.drag = None;
+
+        let freeze = self.visible.contains(&idx) && self.cached_tabs.len() == self.tabs.len();
+
+        let active = self.active_idx;
+
         self.tabs.remove(idx);
-        if self.active_idx >= self.tabs.len() {
-            self.active_idx = self.tabs.len() - 1;
-        } else if idx < self.active_idx {
-            self.active_idx -= 1;
+
+        self.active_idx = if idx < active {
+            active - 1
+        } else {
+            active.min(self.tabs.len() - 1)
+        };
+
+        if freeze {
+            // Keep the rectangles in their original screen slots.
+            // The next tab inherits the closed tab's rectangle.
+            let closed_slot = self.cached_tabs[idx].clone();
+
+            self.cached_tabs.truncate(self.tabs.len());
+            self.visible.end = self.visible.end.min(self.tabs.len());
+
+            if idx >= self.visible.end {
+                // No remaining tab to the right.
+                // Keep the original close-button position by
+                // extending the preceding tab into the closed slot.
+                let previous = idx - 1;
+
+                self.visible.start = self.visible.start.min(previous);
+
+                let slot = &mut self.cached_tabs[previous];
+
+                if slot.bounds.right <= slot.bounds.left {
+                    *slot = closed_slot;
+                } else {
+                    slot.bounds.right = closed_slot.bounds.right;
+                    slot.close_btn = closed_slot.close_btn;
+                }
+
+                self.visible.end = previous + 1;
+            }
+
+            self.closing = true;
+        } else {
+            self.closing = false;
         }
+
         self.hovered = TabHit::None;
+    }
+
+    pub fn finish_closing(&mut self) -> bool {
+        std::mem::take(&mut self.closing)
     }
 
     pub fn select_tab(&mut self, idx: usize) {
@@ -160,6 +235,7 @@ impl TabStrip {
     }
 
     pub fn begin_drag(&mut self, idx: usize, mouse_x: i32) {
+        self.finish_closing();
         if idx >= self.tabs.len() || idx >= self.cached_tabs.len() {
             return;
         }
@@ -186,20 +262,22 @@ impl TabStrip {
 
         if drag.active {
             if let Some(mut idx) = self.tabs.iter().position(|t| t.id == drag.tab_id) {
-                if self.cached_tabs.len() == self.tabs.len() {
+                if self.visible.contains(&idx) && self.cached_tabs.len() == self.tabs.len() {
                     let width =
                         self.cached_tabs[idx].bounds.right - self.cached_tabs[idx].bounds.left;
 
-                    let max_left =
-                        (self.strip_right_limit - width).max(self.dpi.px(TAB_LEFT_MARGIN));
+                    let max_left = (self.strip_right_limit - width)
+                        .max(self.dpi.px(TAB_LEFT_MARGIN + NEW_TAB_BTN_WIDTH + 4));
 
-                    let center = (mouse_x - drag.grab_offset_x)
-                        .clamp(self.dpi.px(TAB_LEFT_MARGIN), max_left)
-                        + width / 2;
+                    let center = (mouse_x - drag.grab_offset_x).clamp(
+                        self.dpi.px(TAB_LEFT_MARGIN + NEW_TAB_BTN_WIDTH + 4),
+                        max_left,
+                    ) + width / 2;
 
-                    let direction = if idx > 0 && center < self.tab_center(idx - 1) {
+                    let direction = if idx > self.visible.start && center < self.tab_center(idx - 1)
+                    {
                         -1
-                    } else if idx + 1 < self.tabs.len() && center > self.tab_center(idx + 1) {
+                    } else if idx + 1 < self.visible.end && center > self.tab_center(idx + 1) {
                         1
                     } else {
                         0
@@ -207,8 +285,12 @@ impl TabStrip {
 
                     loop {
                         let next = match direction {
-                            -1 if idx > 0 && center < self.tab_center(idx - 1) => idx - 1,
-                            1 if idx + 1 < self.tabs.len() && center > self.tab_center(idx + 1) => {
+                            -1 if idx > self.visible.start && center < self.tab_center(idx - 1) => {
+                                idx - 1
+                            }
+                            1 if idx + 1 < self.visible.end
+                                && center > self.tab_center(idx + 1) =>
+                            {
                                 idx + 1
                             }
                             _ => break,
@@ -236,9 +318,9 @@ impl TabStrip {
     }
 
     fn reposition_cached_tabs(&mut self) {
-        let mut x = self.dpi.px(TAB_LEFT_MARGIN);
+        let mut x = self.dpi.px(TAB_LEFT_MARGIN + NEW_TAB_BTN_WIDTH + 4);
 
-        for item in &mut self.cached_tabs {
+        for item in &mut self.cached_tabs[self.visible.clone()] {
             let delta = x - item.bounds.left;
 
             item.bounds.left += delta;
@@ -268,6 +350,9 @@ impl TabStrip {
 
     pub fn hit_test(&self, x: i32, y: i32) -> TabHit {
         let pt = POINT { x, y };
+        if point_in_rect(self.cached_overflow, pt) {
+            return TabHit::Overflow;
+        }
         if point_in_rect(self.cached_new_btn, pt) {
             return TabHit::NewTab;
         }
@@ -292,89 +377,125 @@ impl TabStrip {
         dpi: Dpi,
     ) {
         unsafe {
-            self.dpi = dpi;
-            self.cached_tabs.clear();
-            self.strip_right_limit =
-                (available_right - self.dpi.px(NEW_TAB_BTN_WIDTH) - self.dpi.px(10))
-                    .max(self.dpi.px(60));
+            let size = (available_right, titlebar_height, dpi.value());
 
-            if self.tabs.len() <= 1 {
-                let top = (titlebar_height - self.dpi.px(NEW_TAB_BTN_HEIGHT)) / 2;
-                self.cached_new_btn = RECT {
-                    left: self.dpi.px(TAB_LEFT_MARGIN),
-                    top,
-                    right: self.dpi.px(TAB_LEFT_MARGIN) + self.dpi.px(NEW_TAB_BTN_WIDTH),
-                    bottom: top + self.dpi.px(NEW_TAB_BTN_HEIGHT),
-                };
+            if self.closing && self.layout_size == size {
                 return;
             }
 
-            let font = create_ui_font(self.dpi.px(-17));
+            self.closing = false;
+            self.layout_size = size;
+            self.dpi = dpi;
+
+            let left = dpi.px(TAB_LEFT_MARGIN + NEW_TAB_BTN_WIDTH + 4);
+            let gap = dpi.px(TAB_GAP);
+            let button = dpi.px(NEW_TAB_BTN_WIDTH);
+            let minimum = dpi.px(TAB_MIN_SHRUNK);
+            let button_gap = dpi.px(4);
+            let right = available_right.max(0);
+
+            self.cached_tabs = vec![
+                TabRects {
+                    bounds: RECT::default(),
+                    close_btn: None,
+                };
+                self.tabs.len()
+            ];
+            self.cached_overflow = RECT::default();
+
+            let button_rect = |x: i32| {
+                let height = dpi.px(NEW_TAB_BTN_HEIGHT);
+                let top = (titlebar_height - height) / 2;
+
+                RECT {
+                    left: x.min(right),
+                    top,
+                    right: (x + button).min(right),
+                    bottom: top + height,
+                }
+            };
+
+            self.cached_overflow = button_rect(dpi.px(TAB_LEFT_MARGIN));
+
+            let font = create_ui_font(dpi.px(-17));
             let old_font = SelectObject(hdc, font);
 
-            let mut preferred_widths = Vec::with_capacity(self.tabs.len());
-            for tab in &self.tabs {
-                let wide = HSTRING::from(&tab.title);
-                let mut sz = windows::Win32::Foundation::SIZE::default();
-                let _ = GetTextExtentPoint32W(hdc, wide.as_wide(), &mut sz);
-                let content_w = sz.cx
-                    + self.dpi.px(14)
-                    + self.dpi.px(CLOSE_BTN_SIZE)
-                    + self.dpi.px(CLOSE_BTN_RIGHT_PAD)
-                    + self.dpi.px(10);
-                preferred_widths.push(
-                    content_w.clamp(self.dpi.px(TAB_MIN_PREFERRED), self.dpi.px(TAB_MAX_WIDTH)),
-                );
-            }
+            let preferred: Vec<i32> = self
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let wide = HSTRING::from(&tab.title);
+                    let mut size = windows::Win32::Foundation::SIZE::default();
+
+                    let _ = GetTextExtentPoint32W(hdc, wide.as_wide(), &mut size);
+
+                    let width = size.cx + dpi.px(14 + CLOSE_BTN_SIZE + CLOSE_BTN_RIGHT_PAD + 10);
+
+                    width.clamp(dpi.px(TAB_MIN_PREFERRED), dpi.px(TAB_MAX_WIDTH))
+                })
+                .collect();
 
             SelectObject(hdc, old_font);
             let _ = DeleteObject(font);
 
-            let max_strip_w =
-                (self.strip_right_limit - self.dpi.px(TAB_LEFT_MARGIN)).max(self.dpi.px(60));
-            let total_gaps = self.dpi.px(TAB_GAP) * (self.tabs.len().saturating_sub(1) as i32);
-            let sum_preferred: i32 = preferred_widths.iter().sum();
+            let budget = (right - left - button - button_gap).max(0);
 
-            let scale = if sum_preferred + total_gaps > max_strip_w && sum_preferred > 0 {
-                ((max_strip_w - total_gaps).max(self.dpi.px(40)) as f32) / (sum_preferred as f32)
-            } else {
-                1.0
-            };
+            let tab_budget = budget;
 
-            let mut cursor_x = self.dpi.px(TAB_LEFT_MARGIN);
-            for pref_w in preferred_widths {
-                let w = ((pref_w as f32 * scale).round() as i32).max(self.dpi.px(TAB_MIN_SHRUNK));
+            self.visible = layout::visible_range(
+                self.tabs.len(),
+                self.active_idx,
+                self.visible.start,
+                tab_budget,
+                minimum,
+                gap,
+            );
+
+            let widths =
+                layout::fit_widths(&preferred[self.visible.clone()], tab_budget, minimum, gap);
+
+            let mut x = left;
+            let top = dpi.px(TAB_TOP);
+
+            for (idx, width) in self.visible.clone().zip(widths) {
                 let bounds = RECT {
-                    left: cursor_x,
-                    top: self.dpi.px(TAB_TOP),
-                    right: cursor_x + w,
+                    left: x,
+                    top,
+                    right: x + width,
                     bottom: titlebar_height,
                 };
-                let close_btn = if w >= self.dpi.px(76) {
-                    let cy = (self.dpi.px(TAB_TOP) + titlebar_height) / 2;
+
+                let close_btn = if width >= dpi.px(76) || idx == self.active_idx {
+                    let size = dpi.px(CLOSE_BTN_SIZE);
+                    let pad = dpi.px(CLOSE_BTN_RIGHT_PAD);
+                    let cy = (top + titlebar_height) / 2;
+
                     Some(RECT {
-                        left: bounds.right
-                            - self.dpi.px(CLOSE_BTN_RIGHT_PAD)
-                            - self.dpi.px(CLOSE_BTN_SIZE),
-                        top: cy - self.dpi.px(CLOSE_BTN_SIZE) / 2,
-                        right: bounds.right - self.dpi.px(CLOSE_BTN_RIGHT_PAD),
-                        bottom: cy + self.dpi.px(CLOSE_BTN_SIZE) / 2,
+                        left: bounds.right - pad - size,
+                        top: cy - size / 2,
+                        right: bounds.right - pad,
+                        bottom: cy - size / 2 + size,
                     })
                 } else {
                     None
                 };
-                self.cached_tabs.push(TabRects { bounds, close_btn });
-                cursor_x += w + self.dpi.px(TAB_GAP);
+
+                self.cached_tabs[idx] = TabRects { bounds, close_btn };
+
+                x += width + gap;
             }
 
-            let btn_top = (titlebar_height - self.dpi.px(NEW_TAB_BTN_HEIGHT)) / 2;
-            let btn_left = cursor_x + self.dpi.px(4);
-            self.cached_new_btn = RECT {
-                left: btn_left,
-                top: btn_top,
-                right: btn_left + self.dpi.px(NEW_TAB_BTN_WIDTH),
-                bottom: btn_top + self.dpi.px(NEW_TAB_BTN_HEIGHT),
-            };
+            if !self.visible.is_empty() {
+                x -= gap;
+            }
+
+            self.strip_right_limit = x;
+
+            if !self.visible.is_empty() {
+                x += button_gap;
+            }
+
+            self.cached_new_btn = button_rect(x);
         }
     }
 
@@ -394,7 +515,7 @@ impl TabStrip {
 
             // 1. 先绘制非拖拽状态的标签
             for (idx, item) in self.cached_tabs.iter().enumerate() {
-                if Some(idx) == dragged_idx {
+                if !self.visible.contains(&idx) || Some(idx) == dragged_idx {
                     continue;
                 }
                 self.paint_single_tab(hdc, idx, item.bounds, item.close_btn, false);
@@ -417,13 +538,41 @@ impl TabStrip {
             SelectObject(hdc, old_pen);
             let _ = DeleteObject(pen);
 
+            if self.cached_overflow.right > self.cached_overflow.left {
+                let r = self.cached_overflow;
+
+                if self.hovered == TabHit::Overflow {
+                    let brush = CreateSolidBrush(COLORREF(0x003A_342F));
+                    FillRect(hdc, &r, brush);
+                    let _ = DeleteObject(brush);
+                }
+
+                let cx = (r.left + r.right) / 2;
+                let cy = (r.top + r.bottom) / 2;
+                let dx = self.dpi.px(5);
+                let dy = self.dpi.px(3);
+
+                let pen = CreatePen(PS_SOLID, self.dpi.px(1), COLORREF(0x00D8_D8D8));
+                let old = SelectObject(hdc, pen);
+
+                let _ = MoveToEx(hdc, cx - dx, cy - dy, None);
+                let _ = LineTo(hdc, cx, cy + dy);
+                let _ = LineTo(hdc, cx + dx, cy - dy);
+
+                SelectObject(hdc, old);
+                let _ = DeleteObject(pen);
+            }
+
             // 3. 最后绘制正在拖拽的标签（浮动置于最顶层）
             if let (Some(idx), Some(drag)) = (dragged_idx, self.drag) {
                 let slot = &self.cached_tabs[idx];
                 let w = slot.bounds.right - slot.bounds.left;
-                let max_left = (self.strip_right_limit - w).max(self.dpi.px(TAB_LEFT_MARGIN));
-                let visual_left = (drag.current_x - drag.grab_offset_x)
-                    .clamp(self.dpi.px(TAB_LEFT_MARGIN), max_left);
+                let max_left = (self.strip_right_limit - w)
+                    .max(self.dpi.px(TAB_LEFT_MARGIN + NEW_TAB_BTN_WIDTH + 4));
+                let visual_left = (drag.current_x - drag.grab_offset_x).clamp(
+                    self.dpi.px(TAB_LEFT_MARGIN + NEW_TAB_BTN_WIDTH + 4),
+                    max_left,
+                );
                 let delta_x = visual_left - slot.bounds.left;
 
                 let floating_bounds = RECT {

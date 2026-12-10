@@ -34,3 +34,17 @@ Keep platform-independent logic testable.
 - VT engine, including libghostty-vt.
 - Terminal renderer.
 - Session lifecycle and ownership.
+
+## Tab UX
+
+- Keep the tab navigator permanently visible at the left.
+- Keep the new-tab button accessible regardless of tab count.
+- Shrink tabs when space is constrained; never overlap caption controls.
+- Preserve close-button positions during consecutive tab closing.
+- Restore adaptive widths when the pointer leaves the tab strip
+  or interacts with the content area.
+- Execute button actions on release, allowing click cancellation.
+- Clicking the navigator opens the tab list.
+- Dragging the navigator moves the window.
+- Detaching tabs into new windows is deferred.
+- Keep the original close-button position when closing tabs consecutively in either direction.
