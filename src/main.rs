@@ -5,8 +5,8 @@ mod tabs;
 mod window;
 
 use windows::Win32::UI::{
-    HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
-    WindowsAndMessaging::{DispatchMessageW, GetMessageW, TranslateMessage, MSG},
+    HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+    WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage},
 };
 
 fn main() -> windows::core::Result<()> {

@@ -1,40 +1,39 @@
-use crate::tabs::{create_ui_font, TabHit, TabStrip};
+use crate::tabs::{TabHit, TabStrip, create_ui_font};
 use windows::{
-    core::w,
     Win32::{
         Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{
-                DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
             },
             Gdi::{
                 BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen,
-                CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect,
-                InvalidateRect, LineTo, MoveToEx, ScreenToClient, SelectObject, SetBkMode,
-                SetTextColor, DT_LEFT, DT_SINGLELINE, DT_TOP, PAINTSTRUCT, PS_SOLID, SRCCOPY,
+                CreateSolidBrush, DT_LEFT, DT_SINGLELINE, DT_TOP, DeleteDC, DeleteObject,
+                DrawTextW, EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx, PAINTSTRUCT,
+                PS_SOLID, SRCCOPY, ScreenToClient, SelectObject, SetBkMode, SetTextColor,
                 TRANSPARENT,
             },
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Controls::MARGINS,
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+            Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, GetClientRect, GetSystemMetrics,
-                GetWindowLongPtrW, IsIconic, IsZoomed, LoadCursorW, PostMessageW, PostQuitMessage,
-                RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, CW_USEDEFAULT,
-                GWLP_USERDATA, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP,
-                IDC_ARROW, NCCALCSIZE_PARAMS, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE,
-                SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_CREATE,
+                CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetClientRect,
+                GetSystemMetrics, GetWindowLongPtrW, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON,
+                HTMINBUTTON, HTTOP, IDC_ARROW, IsIconic, IsZoomed, LoadCursorW, NCCALCSIZE_PARAMS,
+                PostMessageW, PostQuitMessage, RegisterClassExW, SC_CLOSE, SC_MAXIMIZE,
+                SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYFRAME, SW_SHOW, SWP_FRAMECHANGED,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+                SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_CREATE,
                 WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-                WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-                WM_NCMOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW,
+                WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+                WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW,
                 WS_OVERLAPPEDWINDOW,
             },
         },
     },
+    core::w,
 };
 
 pub const TITLEBAR_HEIGHT: i32 = 40;
@@ -43,6 +42,7 @@ const TOP_RESIZE_BORDER: i32 = 6;
 
 struct WindowState {
     hovered_caption_btn: u32,
+    pressed_caption_btn: u32,
     tab_strip: TabStrip,
 }
 
@@ -50,6 +50,7 @@ impl WindowState {
     fn new() -> Self {
         Self {
             hovered_caption_btn: 0,
+            pressed_caption_btn: 0,
             tab_strip: TabStrip::new(),
         }
     }
@@ -131,6 +132,36 @@ unsafe fn invalidate_titlebar(hwnd: HWND) {
             bottom: TITLEBAR_HEIGHT,
         };
         let _ = InvalidateRect(hwnd, Some(&title_rect), false);
+    }
+}
+
+unsafe fn caption_hit(hwnd: HWND, lparam: LPARAM) -> u32 {
+    unsafe {
+        let x = (lparam.0 & 0xFFFF) as i16 as i32;
+        let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+        let mut rect = RECT::default();
+
+        if GetClientRect(hwnd, &mut rect).is_err() {
+            return 0;
+        }
+
+        let top = if IsZoomed(hwnd).as_bool() {
+            0
+        } else {
+            TOP_RESIZE_BORDER
+        };
+
+        if x < 0 || x >= rect.right || y < top || y >= TITLEBAR_HEIGHT {
+            return 0;
+        }
+
+        match (rect.right - 1 - x) / CAPTION_BTN_WIDTH {
+            0 => HTCLOSE,
+            1 => HTMAXBUTTON,
+            2 => HTMINBUTTON,
+            _ => 0,
+        }
     }
 }
 
@@ -254,6 +285,23 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_MOUSEMOVE => {
+                let hit = caption_hit(hwnd, lparam);
+
+                if let Some(state) = get_state(hwnd) {
+                    if state.pressed_caption_btn != 0 {
+                        let hovered = if hit == state.pressed_caption_btn {
+                            hit
+                        } else {
+                            0
+                        };
+
+                        if state.hovered_caption_btn != hovered {
+                            state.hovered_caption_btn = hovered;
+                            invalidate_titlebar(hwnd);
+                        }
+                        return LRESULT(0);
+                    }
+                }
                 if let Some(state) = get_state(hwnd) {
                     let x = (lparam.0 & 0xFFFF) as i16 as i32;
                     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -313,6 +361,39 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_LBUTTONUP => {
+                let pressed = get_state(hwnd)
+                    .map(|state| std::mem::take(&mut state.pressed_caption_btn))
+                    .unwrap_or(0);
+
+                if pressed != 0 {
+                    let hit = caption_hit(hwnd, lparam);
+
+                    if let Some(state) = get_state(hwnd) {
+                        state.hovered_caption_btn = hit;
+                    }
+
+                    let _ = ReleaseCapture();
+                    invalidate_titlebar(hwnd);
+
+                    if pressed == hit {
+                        let cmd = match pressed {
+                            HTMINBUTTON => SC_MINIMIZE,
+                            HTMAXBUTTON => {
+                                if IsZoomed(hwnd).as_bool() {
+                                    SC_RESTORE
+                                } else {
+                                    SC_MAXIMIZE
+                                }
+                            }
+                            HTCLOSE => SC_CLOSE,
+                            _ => return LRESULT(0),
+                        };
+
+                        let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(cmd as usize), LPARAM(0));
+                    }
+
+                    return LRESULT(0);
+                }
                 if let Some(state) = get_state(hwnd) {
                     if state.tab_strip.end_drag() {
                         let _ = ReleaseCapture();
@@ -325,6 +406,13 @@ unsafe extern "system" fn wnd_proc(
 
             WM_CAPTURECHANGED => {
                 if let Some(state) = get_state(hwnd) {
+                    if state.pressed_caption_btn != 0 {
+                        state.pressed_caption_btn = 0;
+                        state.hovered_caption_btn = 0;
+                        invalidate_titlebar(hwnd);
+                    }
+                }
+                if let Some(state) = get_state(hwnd) {
                     if state.tab_strip.end_drag() {
                         invalidate_titlebar(hwnd);
                     }
@@ -333,29 +421,28 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_NCLBUTTONDOWN => match wparam.0 as u32 {
-                HTMINBUTTON | HTMAXBUTTON | HTCLOSE => LRESULT(0),
+                hit @ (HTMINBUTTON | HTMAXBUTTON | HTCLOSE) => {
+                    if let Some(state) = get_state(hwnd) {
+                        state.pressed_caption_btn = hit;
+                        state.hovered_caption_btn = hit;
+                    }
+
+                    SetCapture(hwnd);
+
+                    if GetCapture() != hwnd {
+                        if let Some(state) = get_state(hwnd) {
+                            state.pressed_caption_btn = 0;
+                        }
+                    }
+
+                    invalidate_titlebar(hwnd);
+                    LRESULT(0)
+                }
                 _ => DefWindowProcW(hwnd, msg, wparam, lparam),
             },
 
             WM_NCLBUTTONUP => match wparam.0 as u32 {
-                HTMINBUTTON => {
-                    let _ =
-                        PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
-                    LRESULT(0)
-                }
-                HTMAXBUTTON => {
-                    let cmd = if IsZoomed(hwnd).as_bool() {
-                        SC_RESTORE
-                    } else {
-                        SC_MAXIMIZE
-                    };
-                    let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(cmd as usize), LPARAM(0));
-                    LRESULT(0)
-                }
-                HTCLOSE => {
-                    let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
-                    LRESULT(0)
-                }
+                HTMINBUTTON | HTMAXBUTTON | HTCLOSE => LRESULT(0),
                 _ => DefWindowProcW(hwnd, msg, wparam, lparam),
             },
 
@@ -450,9 +537,7 @@ unsafe fn paint_window(hwnd: HWND) {
         }
 
         // 4. 系统三按钮悬停背景与矢量图标
-        let hovered = get_state(hwnd)
-            .map(|s| s.hovered_caption_btn)
-            .unwrap_or(0);
+        let hovered = get_state(hwnd).map(|s| s.hovered_caption_btn).unwrap_or(0);
         let pen = CreatePen(PS_SOLID, 1, COLORREF(0x00E6_E6E6));
         let old_pen = SelectObject(hdc, pen);
 

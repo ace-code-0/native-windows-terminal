@@ -1,15 +1,15 @@
 use windows::{
-    core::{w, HSTRING},
     Win32::{
         Foundation::{COLORREF, POINT, RECT},
         Graphics::Gdi::{
-            CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, FillRect,
-            GetTextExtentPoint32W, LineTo, MoveToEx, SelectObject, SetBkMode, SetTextColor,
-            CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-            DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, HDC,
-            HFONT, OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
+            CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen, CreateSolidBrush,
+            DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
+            DeleteObject, DrawTextW, FF_DONTCARE, FW_NORMAL, FillRect, GetTextExtentPoint32W, HDC,
+            HFONT, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PS_SOLID, SelectObject, SetBkMode,
+            SetTextColor, TRANSPARENT,
         },
     },
+    core::{HSTRING, w},
 };
 
 const TAB_TOP: i32 = 5;
@@ -176,43 +176,76 @@ impl TabStrip {
         };
 
         drag.current_x = mouse_x;
-        if !drag.active && (mouse_x - drag.start_x).abs() >= DRAG_THRESHOLD_PX {
-            drag.active = true;
+
+        if !drag.active {
+            drag.active = (mouse_x - drag.start_x).abs() >= DRAG_THRESHOLD_PX;
         }
 
         if drag.active {
-            if let Some(cur_idx) = self.tabs.iter().position(|t| t.id == drag.tab_id) {
-                if cur_idx < self.cached_tabs.len() {
-                    let dragged_w = self.cached_tabs[cur_idx].bounds.right
-                        - self.cached_tabs[cur_idx].bounds.left;
-                    let max_left = (self.strip_right_limit - dragged_w).max(TAB_LEFT_MARGIN);
-                    let visual_left = (mouse_x - drag.grab_offset_x).clamp(TAB_LEFT_MARGIN, max_left);
-                    let visual_center = visual_left + dragged_w / 2;
+            if let Some(mut idx) = self.tabs.iter().position(|t| t.id == drag.tab_id) {
+                if self.cached_tabs.len() == self.tabs.len() {
+                    let width =
+                        self.cached_tabs[idx].bounds.right - self.cached_tabs[idx].bounds.left;
 
-                    if cur_idx > 0 {
-                        let prev = &self.cached_tabs[cur_idx - 1].bounds;
-                        let prev_center = (prev.left + prev.right) / 2;
-                        if visual_center < prev_center {
-                            self.tabs.swap(cur_idx, cur_idx - 1);
-                            self.active_idx = cur_idx - 1;
-                        }
-                    }
+                    let max_left = (self.strip_right_limit - width).max(TAB_LEFT_MARGIN);
 
-                    if cur_idx + 1 < self.tabs.len() && cur_idx + 1 < self.cached_tabs.len() {
-                        let next = &self.cached_tabs[cur_idx + 1].bounds;
-                        let next_center = (next.left + next.right) / 2;
-                        if visual_center > next_center {
-                            self.tabs.swap(cur_idx, cur_idx + 1);
-                            self.active_idx = cur_idx + 1;
-                        }
+                    let center =
+                        (mouse_x - drag.grab_offset_x).clamp(TAB_LEFT_MARGIN, max_left) + width / 2;
+
+                    let direction = if idx > 0 && center < self.tab_center(idx - 1) {
+                        -1
+                    } else if idx + 1 < self.tabs.len() && center > self.tab_center(idx + 1) {
+                        1
+                    } else {
+                        0
+                    };
+
+                    loop {
+                        let next = match direction {
+                            -1 if idx > 0 && center < self.tab_center(idx - 1) => idx - 1,
+                            1 if idx + 1 < self.tabs.len() && center > self.tab_center(idx + 1) => {
+                                idx + 1
+                            }
+                            _ => break,
+                        };
+
+                        self.tabs.swap(idx, next);
+                        self.cached_tabs.swap(idx, next);
+                        self.active_idx = next;
+
+                        self.reposition_cached_tabs();
+
+                        idx = next;
                     }
                 }
             }
         }
 
-        let moved = drag.active;
         self.drag = Some(drag);
-        moved
+        drag.active
+    }
+
+    fn tab_center(&self, idx: usize) -> i32 {
+        let bounds = self.cached_tabs[idx].bounds;
+        (bounds.left + bounds.right) / 2
+    }
+
+    fn reposition_cached_tabs(&mut self) {
+        let mut x = TAB_LEFT_MARGIN;
+
+        for item in &mut self.cached_tabs {
+            let delta = x - item.bounds.left;
+
+            item.bounds.left += delta;
+            item.bounds.right += delta;
+
+            if let Some(close) = &mut item.close_btn {
+                close.left += delta;
+                close.right += delta;
+            }
+
+            x = item.bounds.right + TAB_GAP;
+        }
     }
 
     pub fn end_drag(&mut self) -> bool {
@@ -366,7 +399,8 @@ impl TabStrip {
                 let slot = &self.cached_tabs[idx];
                 let w = slot.bounds.right - slot.bounds.left;
                 let max_left = (self.strip_right_limit - w).max(TAB_LEFT_MARGIN);
-                let visual_left = (drag.current_x - drag.grab_offset_x).clamp(TAB_LEFT_MARGIN, max_left);
+                let visual_left =
+                    (drag.current_x - drag.grab_offset_x).clamp(TAB_LEFT_MARGIN, max_left);
                 let delta_x = visual_left - slot.bounds.left;
 
                 let floating_bounds = RECT {
@@ -432,9 +466,7 @@ impl TabStrip {
                 let _ = DeleteObject(accent);
             }
 
-            let text_right = close_btn
-                .map(|r| r.left - 6)
-                .unwrap_or(bounds.right - 8);
+            let text_right = close_btn.map(|r| r.left - 6).unwrap_or(bounds.right - 8);
             let mut text_rect = RECT {
                 left: bounds.left + 12,
                 top: bounds.top,
