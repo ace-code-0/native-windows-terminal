@@ -32,3 +32,9 @@ Terminal sessions are not yet implemented.
 - [Plan](PLAN.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Engineering rules](AGENTS.md)
+
+## First Working Session
+
+2026-12-11 — PowerShell 7.6.11 running through ConPTY.
+
+![First working PowerShell session](docs/screenshots/first-session.png)

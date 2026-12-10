@@ -86,7 +86,6 @@ pub struct TabStrip {
     tabs: Vec<Tab>,
     active_idx: usize,
     next_id: u64,
-    next_seq: u32,
     hovered: TabHit,
     drag: Option<DragState>,
     cached_tabs: Vec<TabRects>,
@@ -105,7 +104,6 @@ impl TabStrip {
             tabs: Vec::new(),
             active_idx: 0,
             next_id: 1,
-            next_seq: 1,
             hovered: TabHit::None,
             drag: None,
             cached_tabs: Vec::new(),
@@ -147,21 +145,13 @@ impl TabStrip {
     }
 
     pub fn add_default_tab(&mut self) {
-        let titles = [
-            "PowerShell 7",
-            "cmd.exe",
-            "Ubuntu (WSL)",
-            "C:\\code\\rust\\native-windows-terminal",
-        ];
-        let title = titles[(self.next_seq as usize - 1) % titles.len()];
-        self.add_tab(title);
+        self.add_tab("PowerShell 7");
     }
 
     pub fn add_tab(&mut self, title: &str) {
         self.finish_closing();
         let id = TabId(self.next_id);
         self.next_id += 1;
-        self.next_seq += 1;
         self.tabs.push(Tab {
             id,
             title: title.to_owned(),

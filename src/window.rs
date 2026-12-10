@@ -1,6 +1,11 @@
+use crate::{
+    session::SessionService,
+    terminal::{self, TerminalMetrics},
+};
+
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
-use crate::tabs::{TabHit, TabStrip, create_ui_font};
+use crate::tabs::{TabHit, TabStrip};
 use crate::ui::Dpi;
 use windows::{
     Win32::{
@@ -11,10 +16,8 @@ use windows::{
             },
             Gdi::{
                 BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen,
-                CreateSolidBrush, DT_LEFT, DT_SINGLELINE, DT_TOP, DeleteDC, DeleteObject,
-                DrawTextW, EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx, PAINTSTRUCT,
-                PS_SOLID, SRCCOPY, ScreenToClient, SelectObject, SetBkMode, SetTextColor,
-                TRANSPARENT,
+                CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, FillRect, InvalidateRect,
+                LineTo, MoveToEx, PAINTSTRUCT, PS_SOLID, SRCCOPY, ScreenToClient, SelectObject,
             },
         },
         System::LibraryLoader::GetModuleHandleW,
@@ -48,6 +51,9 @@ struct WindowState {
     pressed_caption_btn: u32,
     pressed_tab_btn: TabHit,
     tab_strip: TabStrip,
+    sessions: SessionService,
+    pending_surrogate: Option<u16>,
+    terminal_size: portable_pty::PtySize,
 }
 
 impl WindowState {
@@ -57,6 +63,14 @@ impl WindowState {
             pressed_caption_btn: 0,
             pressed_tab_btn: TabHit::None,
             tab_strip: TabStrip::new(),
+            sessions: SessionService::default(),
+            pending_surrogate: None,
+            terminal_size: portable_pty::PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
         }
     }
 }
@@ -264,10 +278,16 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     unsafe {
         let dpi = Dpi::for_window(hwnd);
+        use windows::Win32::UI::WindowsAndMessaging::{
+            KillTimer, SetTimer, WM_CHAR, WM_KEYDOWN, WM_TIMER,
+        };
+
         match msg {
             WM_CREATE => {
                 let state = Box::new(WindowState::new());
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+
+                let _ = SetTimer(hwnd, 1, 33, None);
 
                 update_dwm_frame(hwnd);
                 let _ = SetWindowPos(
@@ -475,6 +495,7 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_LBUTTONDOWN => {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(hwnd);
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
 
                 if y >= dpi.px(TITLEBAR_HEIGHT) {
@@ -650,6 +671,70 @@ unsafe extern "system" fn wnd_proc(
                 LRESULT(0)
             }
 
+            WM_TIMER if wparam.0 == 1 => {
+                let changed = if let Some(state) = get_state(hwnd) {
+                    state.sessions.sync(&state.tab_strip, state.terminal_size);
+
+                    state.sessions.take_dirty(state.tab_strip.active_tab().id)
+                } else {
+                    false
+                };
+
+                if changed {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+
+                LRESULT(0)
+            }
+
+            WM_CHAR => {
+                if let Some(state) = get_state(hwnd) {
+                    let unit = wparam.0 as u16;
+
+                    let text = if (0xD800..=0xDBFF).contains(&unit) {
+                        state.pending_surrogate = Some(unit);
+                        None
+                    } else if let Some(high) = state.pending_surrogate.take() {
+                        Some(String::from_utf16_lossy(&[high, unit]))
+                    } else {
+                        Some(String::from_utf16_lossy(&[unit]))
+                    };
+
+                    if let Some(text) = text {
+                        state
+                            .sessions
+                            .send(state.tab_strip.active_tab().id, text.as_bytes());
+                    }
+                }
+
+                LRESULT(0)
+            }
+
+            WM_KEYDOWN => {
+                let bytes: Option<&[u8]> = match wparam.0 {
+                    0x25 => Some(b"\x1b[D"),  // Left
+                    0x26 => Some(b"\x1b[A"),  // Up
+                    0x27 => Some(b"\x1b[C"),  // Right
+                    0x28 => Some(b"\x1b[B"),  // Down
+                    0x24 => Some(b"\x1b[H"),  // Home
+                    0x23 => Some(b"\x1b[F"),  // End
+                    0x2E => Some(b"\x1b[3~"), // Delete
+                    0x21 => Some(b"\x1b[5~"), // Page Up
+                    0x22 => Some(b"\x1b[6~"), // Page Down
+                    _ => None,
+                };
+
+                if let Some(bytes) = bytes {
+                    if let Some(state) = get_state(hwnd) {
+                        state.sessions.send(state.tab_strip.active_tab().id, bytes);
+                    }
+
+                    return LRESULT(0);
+                }
+
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+
             WM_PAINT => {
                 paint_window(hwnd);
                 LRESULT(0)
@@ -665,6 +750,11 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_DESTROY => {
+                let _ = KillTimer(hwnd, 1);
+
+                if let Some(state) = get_state(hwnd) {
+                    state.sessions.shutdown();
+                }
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -720,27 +810,17 @@ unsafe fn paint_window(hwnd: HWND) {
                 .layout(hdc, caption_left, dpi.px(TITLEBAR_HEIGHT), dpi);
             state.tab_strip.paint(hdc);
 
-            let active = state.tab_strip.active_tab();
-            let status = format!("Active Session [Tab #{}]: {}", active.id.0, active.title);
-            let font = create_ui_font(dpi.px(-18));
-            let old_font = SelectObject(hdc, font);
-            let _ = SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, COLORREF(0x007A_7A7A));
-            let mut status_rect = RECT {
-                left: dpi.px(16),
-                top: dpi.px(TITLEBAR_HEIGHT + 16),
-                right: width - dpi.px(16),
-                bottom: dpi.px(TITLEBAR_HEIGHT + 44),
-            };
-            let mut wide: Vec<u16> = status.encode_utf16().collect();
-            let _ = DrawTextW(
-                hdc,
-                &mut wide,
-                &mut status_rect,
-                DT_LEFT | DT_TOP | DT_SINGLELINE,
-            );
-            SelectObject(hdc, old_font);
-            let _ = DeleteObject(font);
+            let metrics = TerminalMetrics::measure(hdc, dpi);
+
+            state.terminal_size = metrics.size(body_rect);
+
+            state.sessions.sync(&state.tab_strip, state.terminal_size);
+
+            let id = state.tab_strip.active_tab().id;
+
+            if let Some(frame) = state.sessions.frame(id) {
+                terminal::paint(hdc, body_rect, dpi, &metrics, &frame);
+            }
         }
 
         // 4. 系统三按钮悬停背景与矢量图标

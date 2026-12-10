@@ -1,7 +1,9 @@
 // src/main.rs
 #![windows_subsystem = "windows"]
 
+mod session;
 mod tabs;
+mod terminal;
 mod ui;
 mod window;
 
