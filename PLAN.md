@@ -34,3 +34,10 @@
 
 Small slices, short feedback loops and human acceptance.
 Refactor only when necessary.
+
+## Post-preview Improvements
+
+- [ ] Inline close buttons in the navigator list.
+- [ ] Stable tab identifiers in the navigator.
+- [ ] Keep navigator open during consecutive tab closing.
+- [ ] Remove unused layout assignment warning.
