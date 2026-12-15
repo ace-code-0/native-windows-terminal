@@ -19,7 +19,7 @@ struct Screen {
 }
 
 pub struct Frame {
-    pub lines: Vec<String>,
+    pub cells: Vec<Vec<vt100::Cell>>,
     pub cursor: Option<(u16, u16)>,
     pub status: String,
 }
@@ -85,11 +85,17 @@ impl Session {
     fn frame(&self) -> Frame {
         let screen = self.screen.lock().unwrap();
         let terminal = screen.parser.screen();
-        let (_, cols) = terminal.size();
+        let (rows, cols) = terminal.size();
 
         Frame {
-            lines: terminal.rows(0, cols).collect(),
-            cursor: if screen.status.is_empty() {
+            cells: (0..rows)
+                .map(|row| {
+                    (0..cols)
+                        .filter_map(|col| terminal.cell(row, col).cloned())
+                        .collect()
+                })
+                .collect(),
+            cursor: if screen.status.is_empty() && !terminal.hide_cursor() {
                 Some(terminal.cursor_position())
             } else {
                 None

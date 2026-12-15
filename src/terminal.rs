@@ -10,6 +10,70 @@ use windows::{
     core::w,
 };
 
+const PALETTE: [u32; 16] = [
+    0x0C0C0C, 0xC50F1F, 0x13A10E, 0xC19C00, 0x0037DA, 0x881798, 0x3A96DD, 0xCCCCCC, 0x767676,
+    0xE74856, 0x16C60C, 0xF9F1A5, 0x3B78FF, 0xB4009E, 0x61D6D6, 0xF2F2F2,
+];
+
+fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+    COLORREF(u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16))
+}
+
+fn hex_color(value: u32) -> COLORREF {
+    rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
+fn ansi_color(color: vt100::Color, foreground: bool) -> COLORREF {
+    match color {
+        vt100::Color::Default => {
+            if foreground {
+                hex_color(0xE6E6E6)
+            } else {
+                hex_color(0x121417)
+            }
+        }
+
+        vt100::Color::Rgb(r, g, b) => rgb(r, g, b),
+
+        vt100::Color::Idx(i) => match i {
+            0..=15 => hex_color(PALETTE[i as usize]),
+
+            16..=231 => {
+                let n = i - 16;
+                let levels = [0, 95, 135, 175, 215, 255];
+
+                rgb(
+                    levels[(n / 36) as usize],
+                    levels[((n / 6) % 6) as usize],
+                    levels[(n % 6) as usize],
+                )
+            }
+
+            232..=255 => {
+                let gray = 8 + (i - 232) * 10;
+                rgb(gray, gray, gray)
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ansi_palette() {
+        assert_eq!(ansi_color(vt100::Color::Idx(16), true), rgb(0, 0, 0));
+        assert_eq!(ansi_color(vt100::Color::Idx(196), true), rgb(255, 0, 0));
+        assert_eq!(ansi_color(vt100::Color::Idx(231), true), rgb(255, 255, 255));
+        assert_eq!(ansi_color(vt100::Color::Idx(255), true), rgb(238, 238, 238));
+        assert_eq!(
+            ansi_color(vt100::Color::Rgb(12, 34, 56), true),
+            rgb(12, 34, 56)
+        );
+    }
+}
+
 pub struct TerminalMetrics {
     pub cell_width: i32,
     pub cell_height: i32,
@@ -17,15 +81,23 @@ pub struct TerminalMetrics {
 }
 
 unsafe fn font(dpi: Dpi) -> HFONT {
+    unsafe { styled_font(dpi, 0) }
+}
+
+unsafe fn styled_font(dpi: Dpi, style: usize) -> HFONT {
     unsafe {
         CreateFontW(
             dpi.px(-18),
             0,
             0,
             0,
-            FW_NORMAL.0 as i32,
-            0,
-            0,
+            if style & 1 != 0 {
+                FW_BOLD.0 as i32
+            } else {
+                FW_NORMAL.0 as i32
+            },
+            (style & 2 != 0) as u32,
+            (style & 4 != 0) as u32,
             0,
             DEFAULT_CHARSET.0 as u32,
             OUT_DEFAULT_PRECIS.0 as u32,
@@ -85,15 +157,113 @@ pub unsafe fn paint(hdc: HDC, rect: RECT, dpi: Dpi, metrics: &TerminalMetrics, f
 
         IntersectClipRect(hdc, rect.left, rect.top, rect.right, rect.bottom);
 
-        for (row, line) in frame.lines.iter().enumerate() {
+        let fonts: Vec<HFONT> = (0..8).map(|style| styled_font(dpi, style)).collect();
+
+        // Pass 1: cell backgrounds.
+        for (row, cells) in frame.cells.iter().enumerate() {
             let y = top + row as i32 * metrics.cell_height;
 
             if y >= rect.bottom {
                 break;
             }
 
-            let wide: Vec<u16> = line.encode_utf16().collect();
-            let _ = TextOutW(hdc, left, y, &wide);
+            let mut col = 0;
+
+            while col < cells.len() {
+                let cell = &cells[col];
+
+                let background = if cell.inverse() {
+                    ansi_color(cell.fgcolor(), true)
+                } else {
+                    ansi_color(cell.bgcolor(), false)
+                };
+
+                let start = col;
+                col += 1;
+
+                // Merge adjacent cells of the same background.
+                while col < cells.len() {
+                    let next = &cells[col];
+
+                    let next_bg = if next.inverse() {
+                        ansi_color(next.fgcolor(), true)
+                    } else {
+                        ansi_color(next.bgcolor(), false)
+                    };
+
+                    if next_bg != background {
+                        break;
+                    }
+
+                    col += 1;
+                }
+
+                if background == hex_color(0x121417) {
+                    continue;
+                }
+
+                let area = RECT {
+                    left: left + start as i32 * metrics.cell_width,
+                    top: y,
+                    right: left + col as i32 * metrics.cell_width,
+                    bottom: y + metrics.cell_height,
+                };
+
+                let brush = CreateSolidBrush(background);
+                FillRect(hdc, &area, brush);
+                let _ = DeleteObject(brush);
+            }
+        }
+
+        // Pass 2: glyphs at terminal cell coordinates.
+        let mut last_style = usize::MAX;
+
+        for (row, cells) in frame.cells.iter().enumerate() {
+            let y = top + row as i32 * metrics.cell_height;
+
+            if y >= rect.bottom {
+                break;
+            }
+
+            for (col, cell) in cells.iter().enumerate() {
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+
+                let text = cell.contents();
+
+                if text.is_empty() {
+                    continue;
+                }
+
+                let foreground = if cell.inverse() {
+                    ansi_color(cell.bgcolor(), false)
+                } else {
+                    ansi_color(cell.fgcolor(), true)
+                };
+
+                let style = usize::from(cell.bold())
+                    | (usize::from(cell.italic()) << 1)
+                    | (usize::from(cell.underline()) << 2);
+
+                if style != last_style {
+                    SelectObject(hdc, fonts[style]);
+                    last_style = style;
+                }
+
+                SetTextColor(hdc, foreground);
+
+                let x = left + col as i32 * metrics.cell_width;
+                let wide: Vec<u16> = text.encode_utf16().collect();
+
+                let _ = TextOutW(hdc, x, y, &wide);
+            }
+        }
+
+        SelectObject(hdc, font);
+
+        for styled in fonts {
+            let _ = DeleteObject(styled);
         }
 
         if let Some((row, col)) = frame.cursor {
@@ -117,7 +287,12 @@ pub unsafe fn paint(hdc: HDC, rect: RECT, dpi: Dpi, metrics: &TerminalMetrics, f
 
             let wide: Vec<u16> = frame.status.encode_utf16().collect();
 
-            let y = if frame.lines.iter().all(String::is_empty) {
+            let y = if frame
+                .cells
+                .iter()
+                .flatten()
+                .all(|cell| cell.contents().is_empty())
+            {
                 top
             } else {
                 rect.bottom - metrics.cell_height
