@@ -16,11 +16,11 @@ use windows::{
 };
 
 const TAB_TOP: i32 = 5;
-const TAB_LEFT_MARGIN: i32 = 8;
-const TAB_GAP: i32 = 2;
+const TAB_LEFT_MARGIN: i32 = 5;
+const TAB_GAP: i32 = 1;
 const TAB_MIN_PREFERRED: i32 = 96;
 const TAB_MAX_WIDTH: i32 = 260;
-const TAB_MIN_SHRUNK: i32 = 56;
+const TAB_MIN_SHRUNK: i32 = 24;
 const CLOSE_BTN_SIZE: i32 = 18;
 const CLOSE_BTN_RIGHT_PAD: i32 = 10;
 const NEW_TAB_BTN_WIDTH: i32 = 34;
@@ -91,6 +91,7 @@ pub struct TabStrip {
     cached_tabs: Vec<TabRects>,
     cached_new_btn: RECT,
     cached_overflow: RECT,
+    cached_hidden: RECT,
     visible: std::ops::Range<usize>,
     strip_right_limit: i32,
     closing: bool,
@@ -109,6 +110,7 @@ impl TabStrip {
             cached_tabs: Vec::new(),
             cached_new_btn: RECT::default(),
             cached_overflow: RECT::default(),
+            cached_hidden: RECT::default(),
             visible: 0..0,
             strip_right_limit: 400,
             closing: false,
@@ -134,6 +136,31 @@ impl TabStrip {
         if let Some(idx) = self.tabs.iter().position(|tab| tab.id == id) {
             self.select_tab(idx);
         }
+    }
+
+    pub fn close_id(&mut self, id: TabId) {
+        if let Some(idx) = self.tabs.iter().position(|tab| tab.id == id) {
+            self.finish_closing();
+            self.close_tab(idx);
+            self.finish_closing();
+        }
+    }
+
+    pub fn id_at(&self, idx: usize) -> Option<TabId> {
+        self.tabs.get(idx).map(|tab| tab.id)
+    }
+
+    pub fn align_navigator(&mut self, inset_x: i32, inset_y: i32) {
+        let r = &mut self.cached_overflow;
+        let width = r.right - r.left;
+        let height = r.bottom - r.top;
+
+        let margin = self.dpi.px(TAB_TOP).max(inset_x).max(inset_y);
+
+        r.left = (margin - inset_x).max(0);
+        r.top = (margin - inset_y).max(0);
+        r.right = r.left + width;
+        r.bottom = r.top + height;
     }
 
     pub fn active_tab(&self) -> &Tab {
@@ -186,7 +213,7 @@ impl TabStrip {
             self.cached_tabs.truncate(self.tabs.len());
             self.visible.end = self.visible.end.min(self.tabs.len());
 
-            if idx >= self.visible.end {
+            if idx > 0 && idx >= self.visible.end {
                 // No remaining tab to the right.
                 // Keep the original close-button position by
                 // extending the preceding tab into the closed slot.
@@ -340,6 +367,10 @@ impl TabStrip {
 
     pub fn hit_test(&self, x: i32, y: i32) -> TabHit {
         let pt = POINT { x, y };
+        if point_in_rect(self.cached_hidden, pt) {
+            return TabHit::Overflow;
+        }
+
         if point_in_rect(self.cached_overflow, pt) {
             return TabHit::Overflow;
         }
@@ -392,6 +423,7 @@ impl TabStrip {
                 self.tabs.len()
             ];
             self.cached_overflow = RECT::default();
+            self.cached_hidden = RECT::default();
 
             let button_rect = |x: i32| {
                 let height = dpi.px(NEW_TAB_BTN_HEIGHT);
@@ -430,7 +462,18 @@ impl TabStrip {
 
             let budget = (right - left - button - button_gap).max(0);
 
-            let tab_budget = budget;
+            let required = i64::from(minimum) * self.tabs.len() as i64
+                + i64::from(gap) * self.tabs.len().saturating_sub(1) as i64;
+
+            let overflow = required > i64::from(budget);
+
+            let hidden_width = dpi.px(52);
+
+            let tab_budget = if overflow {
+                (budget - hidden_width - button_gap).max(0)
+            } else {
+                budget
+            };
 
             self.visible = layout::visible_range(
                 self.tabs.len(),
@@ -455,9 +498,17 @@ impl TabStrip {
                     bottom: titlebar_height,
                 };
 
-                let close_btn = if width >= dpi.px(76) || idx == self.active_idx {
-                    let size = dpi.px(CLOSE_BTN_SIZE);
-                    let pad = dpi.px(CLOSE_BTN_RIGHT_PAD);
+                let close_btn = if width >= minimum {
+                    let size = if width < dpi.px(48) {
+                        dpi.px(12)
+                    } else {
+                        dpi.px(CLOSE_BTN_SIZE)
+                    };
+                    let pad = if width < dpi.px(48) {
+                        dpi.px(2)
+                    } else {
+                        dpi.px(CLOSE_BTN_RIGHT_PAD)
+                    };
                     let cy = (top + titlebar_height) / 2;
 
                     Some(RECT {
@@ -485,7 +536,18 @@ impl TabStrip {
                 x += button_gap;
             }
 
-            self.cached_new_btn = button_rect(x);
+            if overflow {
+                self.cached_hidden = RECT {
+                    left: x,
+                    top: dpi.px(TAB_TOP),
+                    right: (x + hidden_width).min(right),
+                    bottom: titlebar_height,
+                };
+
+                x += hidden_width + button_gap;
+            }
+
+            self.cached_new_btn = button_rect((right - button).max(0));
         }
     }
 
@@ -527,6 +589,41 @@ impl TabStrip {
             let _ = LineTo(hdc, cx, cy + self.dpi.px(7));
             SelectObject(hdc, old_pen);
             let _ = DeleteObject(pen);
+
+            if self.cached_hidden.right > self.cached_hidden.left {
+                let hidden = self.tabs.len().saturating_sub(self.visible.len());
+
+                if hidden > 0 {
+                    let mut area = self.cached_hidden;
+
+                    let active_hidden = !self.visible.contains(&self.active_idx);
+
+                    let color = if active_hidden {
+                        COLORREF(0x0017_1412)
+                    } else {
+                        COLORREF(0x002B_2622)
+                    };
+
+                    let brush = CreateSolidBrush(color);
+                    FillRect(hdc, &area, brush);
+                    let _ = DeleteObject(brush);
+
+                    SetTextColor(hdc, COLORREF(0x00E6_E6E6));
+
+                    let label = format!("…{hidden}");
+                    let mut wide: Vec<u16> = label.encode_utf16().collect();
+
+                    let _ = DrawTextW(
+                        hdc,
+                        &mut wide,
+                        &mut area,
+                        windows::Win32::Graphics::Gdi::DT_CENTER
+                            | DT_VCENTER
+                            | DT_SINGLELINE
+                            | DT_END_ELLIPSIS,
+                    );
+                }
+            }
 
             if self.cached_overflow.right > self.cached_overflow.left {
                 let r = self.cached_overflow;
@@ -628,15 +725,32 @@ impl TabStrip {
                 let _ = DeleteObject(accent);
             }
 
+            let width = bounds.right - bounds.left;
+            let compact = width <= self.dpi.px(42);
+
+            let padding = if compact {
+                self.dpi.px(2)
+            } else {
+                self.dpi.px(12)
+            };
+
+            let close_btn = if compact && !is_hovered && !self.closing {
+                None
+            } else {
+                close_btn
+            };
+
             let text_right = close_btn
-                .map(|r| r.left - self.dpi.px(6))
-                .unwrap_or(bounds.right - self.dpi.px(8));
+                .map(|r| r.left - self.dpi.px(4))
+                .unwrap_or(bounds.right - padding);
+
             let mut text_rect = RECT {
-                left: bounds.left + self.dpi.px(12),
+                left: bounds.left + padding,
                 top: bounds.top,
-                right: text_right.max(bounds.left + self.dpi.px(16)),
+                right: text_right.max(bounds.left + padding),
                 bottom: bounds.bottom,
             };
+
             let text_color = if is_active {
                 COLORREF(0x00F3_F3F3)
             } else {
@@ -644,12 +758,26 @@ impl TabStrip {
             };
             SetTextColor(hdc, text_color);
 
-            let mut wide: Vec<u16> = self.tabs[idx].title.encode_utf16().collect();
+            let title = if compact && close_btn.is_some() {
+                String::new()
+            } else if compact {
+                self.tabs[idx].title.chars().take(2).collect::<String>()
+            } else {
+                self.tabs[idx].title.clone()
+            };
+
+            let mut wide: Vec<u16> = title.encode_utf16().collect();
             let _ = DrawTextW(
                 hdc,
                 &mut wide,
                 &mut text_rect,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                (if compact {
+                    windows::Win32::Graphics::Gdi::DT_CENTER
+                } else {
+                    DT_LEFT
+                }) | DT_VCENTER
+                    | DT_SINGLELINE
+                    | DT_END_ELLIPSIS,
             );
 
             if let Some(close_r) = close_btn {

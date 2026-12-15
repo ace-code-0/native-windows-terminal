@@ -1,6 +1,10 @@
 // src/main.rs
 #![windows_subsystem = "windows"]
 
+mod clipboard;
+mod ime;
+mod selection;
+
 mod session;
 mod tabs;
 mod terminal;
@@ -13,6 +17,24 @@ use windows::Win32::UI::{
 };
 
 fn main() -> windows::core::Result<()> {
+    std::panic::set_hook(Box::new(|info| {
+        use std::io::Write;
+
+        let path = std::env::temp_dir().join("nwt-panic.log");
+
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(
+                file,
+                "{info}\n{}",
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
+    }));
+
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }

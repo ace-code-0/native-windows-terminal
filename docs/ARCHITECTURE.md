@@ -48,3 +48,16 @@ Keep platform-independent logic testable.
 - Dragging the navigator moves the window.
 - Detaching tabs into new windows is deferred.
 - Keep the original close-button position when closing tabs consecutively in either direction.
+
+## Preview Release
+
+2026-12-16 — Initial interactive terminal preview.
+
+The current terminal uses portable-pty for ConPTY transport,
+vt100 for screen state, and GDI for rendering.
+
+Session ownership follows stable TabId values.
+Blocking process I/O runs outside the UI thread.
+
+Full terminal protocol compatibility and deterministic
+session cleanup remain under development.

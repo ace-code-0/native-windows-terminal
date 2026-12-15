@@ -1,40 +1,61 @@
 # Native Windows Terminal (NWT)
 
-A lightweight, native Windows terminal emulator built with Rust.
+A lightweight, native Windows terminal emulator written in Rust.
 
-## Goals
+![First working PowerShell session](docs/screenshots/first-session.png)
 
-- Browser-style tabs integrated into the native title bar.
-- Content-based tab widths with a maximum-width constraint.
-- Reliable tab management and drag reordering.
-- Native Windows keyboard and mouse interactions.
-- Reliable TUI rendering, resizing, clipboard, and mouse input.
-- Non-invasive shell integration and tool interoperability.
-- No WebView, Electron, or XAML TabView.
+## Status
+
+**Early Preview — v0.1.0-preview.1**
+
+NWT can run interactive PowerShell 7 sessions through Windows ConPTY.
+
+## Implemented
+
+- Browser-style tabs integrated into the title bar.
+- Independent PowerShell sessions.
+- Native window dragging and caption interactions.
+- Per-monitor DPI scaling.
+- Tab reordering, overflow and navigation.
+- ANSI 16/256 colors and true color.
+- Bold, italic, underline and inverse attributes.
+- Text selection and native clipboard integration.
+- Chinese input and IME candidate positioning.
+- Terminal resizing.
+
+## Known Limitations
+
+- Scrollback navigation is not implemented.
+- TUI compatibility is incomplete.
+- Unicode rendering and selection require further testing.
+- Session startup and shutdown require stability improvements.
+- Full terminal protocol responses are incomplete.
+- Configuration, profiles and themes are not yet available.
+
+This is an experimental preview, not a production-ready terminal.
 
 ## Technology
 
 - Rust 2024
-- Win32 API via windows-rs
-- DWM custom window frame
-- GDI for UI chrome
-- ConPTY planned
-- VT engine and terminal renderer under investigation
+- Win32 and DWM
+- GDI rendering
+- Windows ConPTY via portable-pty
+- vt100 terminal parser
 
-## Status
+No WebView, Electron, or XAML TabView.
 
-Window and tab prototypes implemented.
-Bug fixes and validation are in progress.
-Terminal sessions are not yet implemented.
+## Build
+
+Requires Windows 11, Rust MSVC and PowerShell 7.
+
+```powershell
+cargo build --release --locked
+```
+
+Executable: `target/release/nwt.exe`
 
 ## Development
 
-- [Plan](PLAN.md)
+- [Development plan](PLAN.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Engineering rules](AGENTS.md)
-
-## First Working Session
-
-2026-12-11 — PowerShell 7.6.11 running through ConPTY.
-
-![First working PowerShell session](docs/screenshots/first-session.png)

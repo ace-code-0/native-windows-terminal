@@ -234,6 +234,13 @@ impl SessionService {
         }
     }
 
+    pub fn cursor_position(&self, id: TabId) -> Option<(u16, u16)> {
+        let session = self.sessions.get(&id.0)?;
+        let screen = session.screen.lock().ok()?;
+
+        Some(screen.parser.screen().cursor_position())
+    }
+
     pub fn frame(&self, id: TabId) -> Option<Frame> {
         self.sessions.get(&id.0).map(Session::frame)
     }

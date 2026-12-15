@@ -1,3 +1,4 @@
+use crate::{clipboard, selection::Selection};
 use crate::{
     session::SessionService,
     terminal::{self, TerminalMetrics},
@@ -50,8 +51,13 @@ struct WindowState {
     hovered_caption_btn: u32,
     pressed_caption_btn: u32,
     pressed_tab_btn: TabHit,
+    navigator_press: Option<POINT>,
     tab_strip: TabStrip,
     sessions: SessionService,
+    selection: Option<Selection>,
+    selecting: bool,
+    frame_zoomed: bool,
+    terminal_metrics: Option<TerminalMetrics>,
     pending_surrogate: Option<u16>,
     terminal_size: portable_pty::PtySize,
 }
@@ -62,8 +68,13 @@ impl WindowState {
             hovered_caption_btn: 0,
             pressed_caption_btn: 0,
             pressed_tab_btn: TabHit::None,
+            navigator_press: None,
             tab_strip: TabStrip::new(),
             sessions: SessionService::default(),
+            selection: None,
+            selecting: false,
+            frame_zoomed: false,
+            terminal_metrics: None,
             pending_surrogate: None,
             terminal_size: portable_pty::PtySize {
                 rows: 24,
@@ -186,6 +197,48 @@ unsafe fn caption_hit(hwnd: HWND, lparam: LPARAM) -> u32 {
     }
 }
 
+unsafe fn show_tab_context(hwnd: HWND, id: crate::tabs::TabId) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_STRING, TPM_NONOTIFY,
+        TPM_RETURNCMD, TrackPopupMenu,
+    };
+
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+
+        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Close tab"));
+
+        let mut point = POINT::default();
+
+        let selected = if GetCursorPos(&mut point).is_ok() {
+            TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                None,
+            )
+            .0
+        } else {
+            0
+        };
+
+        let _ = DestroyMenu(menu);
+
+        if selected == 1 {
+            if let Some(state) = get_state(hwnd) {
+                state.tab_strip.close_id(id);
+            }
+
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+    }
+}
+
 unsafe fn show_tab_menu(hwnd: HWND) {
     use windows::{
         Win32::{
@@ -219,6 +272,29 @@ unsafe fn show_tab_menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, flags, idx + 1, PCWSTR(wide.as_ptr()));
         }
 
+        if let Ok(close_menu) = CreatePopupMenu() {
+            use windows::Win32::UI::WindowsAndMessaging::{MF_POPUP, MF_SEPARATOR};
+
+            for (idx, (_, title, _)) in items.iter().enumerate() {
+                let label = format!("{}  {}", idx + 1, title.replace('&', "&&"));
+
+                let wide: Vec<u16> = label.encode_utf16().chain([0]).collect();
+
+                let _ = AppendMenuW(
+                    close_menu,
+                    MF_STRING,
+                    items.len() + idx + 1,
+                    PCWSTR(wide.as_ptr()),
+                );
+            }
+
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+
+            if AppendMenuW(menu, MF_POPUP, close_menu.0 as usize, w!("Close tab...")).is_err() {
+                let _ = DestroyMenu(close_menu);
+            }
+        }
+
         let mut point = POINT {
             x: rect.left,
             y: rect.bottom,
@@ -241,9 +317,23 @@ unsafe fn show_tab_menu(hwnd: HWND) {
         let _ = DestroyMenu(menu);
 
         if selected > 0 {
-            if let Some((id, _, _)) = items.get(selected as usize - 1) {
+            let command = selected as usize - 1;
+            let closing = command >= items.len();
+
+            let index = if closing {
+                command - items.len()
+            } else {
+                command
+            };
+
+            if let Some((id, _, _)) = items.get(index) {
                 if let Some(state) = get_state(hwnd) {
-                    state.tab_strip.select_id(*id);
+                    if closing {
+                        state.tab_strip.close_id(*id);
+                    } else {
+                        state.tab_strip.finish_closing();
+                        state.tab_strip.select_id(*id);
+                    }
                     state.tab_strip.set_hovered(TabHit::None);
                 }
 
@@ -267,6 +357,97 @@ unsafe fn track_tab_mouse_leave(hwnd: HWND) {
         };
 
         let _ = TrackMouseEvent(&mut event);
+    }
+}
+
+fn terminal_cell(state: &WindowState, lparam: LPARAM, dpi: Dpi) -> Option<(u16, u16)> {
+    let metrics = state.terminal_metrics?;
+
+    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+    let col = (x - metrics.padding).max(0) / metrics.cell_width;
+
+    let row = (y - dpi.px(TITLEBAR_HEIGHT) - metrics.padding).max(0) / metrics.cell_height;
+
+    Some((
+        row.min(i32::from(state.terminal_size.rows.saturating_sub(1))) as u16,
+        col.min(i32::from(state.terminal_size.cols.saturating_sub(1))) as u16,
+    ))
+}
+
+unsafe fn copy_selection(hwnd: HWND) -> bool {
+    unsafe {
+        let text = get_state(hwnd).and_then(|state| {
+            let selection = state.selection?;
+            let id = state.tab_strip.active_tab().id;
+
+            if selection.tab != id.0 {
+                return None;
+            }
+
+            let frame = state.sessions.frame(id)?;
+            let text = selection.text(&frame);
+
+            if text.is_empty() { None } else { Some(text) }
+        });
+
+        let Some(text) = text else {
+            return false;
+        };
+
+        if clipboard::copy(hwnd, &text).is_ok() {
+            if let Some(state) = get_state(hwnd) {
+                state.selection = None;
+            }
+
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+
+        true
+    }
+}
+
+unsafe fn paste_clipboard(hwnd: HWND) {
+    unsafe {
+        let Ok(text) = clipboard::paste(hwnd) else {
+            return;
+        };
+
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+
+        if let Some(state) = get_state(hwnd) {
+            state.selection = None;
+
+            state
+                .sessions
+                .send(state.tab_strip.active_tab().id, text.as_bytes());
+        }
+
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
+unsafe fn update_ime_position(hwnd: HWND) {
+    unsafe {
+        let position = get_state(hwnd).and_then(|state| {
+            let metrics = state.terminal_metrics?;
+            let id = state.tab_strip.active_tab().id;
+
+            let (row, col) = state.sessions.cursor_position(id)?;
+
+            let dpi = Dpi::for_window(hwnd);
+
+            Some((
+                metrics.padding + i32::from(col) * metrics.cell_width,
+                dpi.px(TITLEBAR_HEIGHT) + metrics.padding + i32::from(row) * metrics.cell_height,
+                metrics.cell_height,
+            ))
+        });
+
+        if let Some((x, y, height)) = position {
+            crate::ime::position(hwnd, x, y, height);
+        }
     }
 }
 
@@ -305,6 +486,16 @@ unsafe extern "system" fn wnd_proc(
             WM_ERASEBKGND => LRESULT(1),
 
             WM_DPICHANGED => {
+                if let Some(state) = get_state(hwnd) {
+                    state.navigator_press = None;
+                }
+
+                if let Some(state) = get_state(hwnd) {
+                    state.selecting = false;
+                    state.selection = None;
+                    state.terminal_metrics = None;
+                }
+
                 if let Some(state) = get_state(hwnd) {
                     state.pressed_tab_btn = TabHit::None;
                     state.tab_strip.finish_closing();
@@ -350,7 +541,31 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_SIZE => {
-                update_dwm_frame(hwnd);
+                let zoomed = IsZoomed(hwnd).as_bool();
+
+                let (frame_changed, was_selecting) = if let Some(state) = get_state(hwnd) {
+                    let changed = state.frame_zoomed != zoomed;
+
+                    state.frame_zoomed = zoomed;
+                    state.selection = None;
+                    state.terminal_metrics = None;
+                    state.tab_strip.finish_closing();
+
+                    let selecting = std::mem::take(&mut state.selecting);
+
+                    (changed, selecting)
+                } else {
+                    (false, false)
+                };
+
+                if was_selecting && GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+
+                if frame_changed {
+                    update_dwm_frame(hwnd);
+                }
+
                 let _ = InvalidateRect(hwnd, None, false);
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
@@ -447,6 +662,61 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_MOUSEMOVE => {
+                let navigator = get_state(hwnd).and_then(|state| state.navigator_press);
+
+                if let Some(origin) = navigator {
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        GetCursorPos, SM_CXDRAG, SM_CYDRAG,
+                    };
+
+                    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+                    let dx = GetSystemMetricsForDpi(SM_CXDRAG, dpi.value()).max(1);
+
+                    let dy = GetSystemMetricsForDpi(SM_CYDRAG, dpi.value()).max(1);
+
+                    if (x - origin.x).abs() >= dx || (y - origin.y).abs() >= dy {
+                        if let Some(state) = get_state(hwnd) {
+                            state.navigator_press = None;
+                            state.tab_strip.finish_closing();
+                            state.tab_strip.set_hovered(TabHit::None);
+                        }
+
+                        let _ = ReleaseCapture();
+                        invalidate_titlebar(hwnd);
+
+                        let mut point = POINT::default();
+
+                        if GetCursorPos(&mut point).is_ok() {
+                            let packed =
+                                u32::from(point.x as u16) | (u32::from(point.y as u16) << 16);
+
+                            return DefWindowProcW(
+                                hwnd,
+                                WM_NCLBUTTONDOWN,
+                                WPARAM(HTCAPTION as usize),
+                                LPARAM(packed as isize),
+                            );
+                        }
+                    }
+
+                    return LRESULT(0);
+                }
+
+                if let Some(state) = get_state(hwnd) {
+                    if state.selecting {
+                        if let Some(cell) = terminal_cell(state, lparam, dpi) {
+                            if let Some(selection) = &mut state.selection {
+                                selection.end = cell;
+                            }
+                        }
+
+                        let _ = InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
+                }
+
                 let hit = caption_hit(hwnd, lparam);
 
                 if let Some(state) = get_state(hwnd) {
@@ -495,6 +765,35 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_LBUTTONDOWN => {
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+                if y >= dpi.px(TITLEBAR_HEIGHT) {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(hwnd);
+
+                    if let Some(state) = get_state(hwnd) {
+                        state.tab_strip.finish_closing();
+
+                        if let Some(cell) = terminal_cell(state, lparam, dpi) {
+                            state.selection = Some(Selection {
+                                tab: state.tab_strip.active_tab().id.0,
+                                anchor: cell,
+                                end: cell,
+                            });
+
+                            state.selecting = true;
+                        }
+                    }
+
+                    SetCapture(hwnd);
+                    let _ = InvalidateRect(hwnd, None, false);
+
+                    return LRESULT(0);
+                }
+
+                if let Some(state) = get_state(hwnd) {
+                    state.selection = None;
+                }
+
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(hwnd);
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
 
@@ -528,7 +827,15 @@ unsafe extern "system" fn wnd_proc(
                                 return LRESULT(0);
                             }
                             TabHit::Overflow => {
-                                show_tab_menu(hwnd);
+                                state.navigator_press = Some(POINT { x, y });
+                                SetCapture(hwnd);
+
+                                if GetCapture() != hwnd {
+                                    if let Some(state) = get_state(hwnd) {
+                                        state.navigator_press = None;
+                                    }
+                                }
+
                                 return LRESULT(0);
                             }
                             TabHit::None => {}
@@ -539,6 +846,46 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_LBUTTONUP => {
+                let navigator = get_state(hwnd).and_then(|state| state.navigator_press.take());
+
+                if navigator.is_some() {
+                    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+                    let open = get_state(hwnd)
+                        .is_some_and(|state| state.tab_strip.hit_test(x, y) == TabHit::Overflow);
+
+                    let _ = ReleaseCapture();
+
+                    if open {
+                        show_tab_menu(hwnd);
+                    }
+
+                    return LRESULT(0);
+                }
+
+                let selecting =
+                    get_state(hwnd).is_some_and(|state| std::mem::take(&mut state.selecting));
+
+                if selecting {
+                    if let Some(state) = get_state(hwnd) {
+                        if let Some(cell) = terminal_cell(state, lparam, dpi) {
+                            if let Some(selection) = &mut state.selection {
+                                selection.end = cell;
+                            }
+                        }
+
+                        if state.selection.is_some_and(|s| s.anchor == s.end) {
+                            state.selection = None;
+                        }
+                    }
+
+                    let _ = ReleaseCapture();
+                    let _ = InvalidateRect(hwnd, None, false);
+
+                    return LRESULT(0);
+                }
+
                 let button = get_state(hwnd)
                     .map(|state| std::mem::replace(&mut state.pressed_tab_btn, TabHit::None))
                     .unwrap_or(TabHit::None);
@@ -618,6 +965,14 @@ unsafe extern "system" fn wnd_proc(
 
             WM_CAPTURECHANGED => {
                 if let Some(state) = get_state(hwnd) {
+                    state.navigator_press = None;
+                }
+
+                if let Some(state) = get_state(hwnd) {
+                    state.selecting = false;
+                }
+
+                if let Some(state) = get_state(hwnd) {
                     state.pressed_tab_btn = TabHit::None;
                 }
                 if let Some(state) = get_state(hwnd) {
@@ -687,7 +1042,79 @@ unsafe extern "system" fn wnd_proc(
                 LRESULT(0)
             }
 
+            windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+                if y >= 0 && y < dpi.px(TITLEBAR_HEIGHT) {
+                    let id =
+                        get_state(hwnd).and_then(|state| match state.tab_strip.hit_test(x, y) {
+                            TabHit::Tab(idx) | TabHit::CloseTab(idx) => state.tab_strip.id_at(idx),
+                            _ => None,
+                        });
+
+                    if let Some(id) = id {
+                        show_tab_context(hwnd, id);
+                        return LRESULT(0);
+                    }
+                }
+
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+                if y >= dpi.px(TITLEBAR_HEIGHT) {
+                    if !copy_selection(hwnd) {
+                        paste_clipboard(hwnd);
+                    }
+
+                    return LRESULT(0);
+                }
+
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+
+            windows::Win32::UI::WindowsAndMessaging::WM_IME_STARTCOMPOSITION => {
+                update_ime_position(hwnd);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+
+            windows::Win32::UI::WindowsAndMessaging::WM_IME_COMPOSITION => {
+                update_ime_position(hwnd);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+
+            windows::Win32::UI::WindowsAndMessaging::WM_IME_NOTIFY => {
+                if wparam.0 == 5 {
+                    // IMN_OPENCANDIDATE
+                    update_ime_position(hwnd);
+                }
+
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+
             WM_CHAR => {
+                match wparam.0 {
+                    3 => {
+                        // Ctrl+C: copy selection or send interrupt.
+                        if copy_selection(hwnd) {
+                            return LRESULT(0);
+                        }
+                    }
+
+                    22 => {
+                        // Ctrl+V.
+                        paste_clipboard(hwnd);
+                        return LRESULT(0);
+                    }
+
+                    _ => {}
+                }
+
+                if let Some(state) = get_state(hwnd) {
+                    if state.selection.take().is_some() {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
+
                 if let Some(state) = get_state(hwnd) {
                     let unit = wparam.0 as u16;
 
@@ -764,6 +1191,34 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+unsafe fn visible_frame_insets(hwnd: HWND) -> (i32, i32) {
+    use windows::Win32::Graphics::{
+        Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+        Gdi::ClientToScreen,
+    };
+
+    unsafe {
+        let mut frame = RECT::default();
+        let mut origin = POINT::default();
+
+        let result = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut frame as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        );
+
+        if result.is_ok() && ClientToScreen(hwnd, &mut origin).as_bool() {
+            (
+                (origin.x - frame.left).max(0),
+                (origin.y - frame.top).max(0),
+            )
+        } else {
+            (0, 0)
+        }
+    }
+}
+
 unsafe fn paint_window(hwnd: HWND) {
     unsafe {
         let dpi = Dpi::for_window(hwnd);
@@ -804,13 +1259,16 @@ unsafe fn paint_window(hwnd: HWND) {
 
         // 3. 布局并绘制标签页条 + 主区域调试状态文本
         let caption_left = width - dpi.px(CAPTION_BTN_WIDTH) * 3;
+        let (inset_x, inset_y) = visible_frame_insets(hwnd);
         if let Some(state) = get_state(hwnd) {
             state
                 .tab_strip
                 .layout(hdc, caption_left, dpi.px(TITLEBAR_HEIGHT), dpi);
+            state.tab_strip.align_navigator(inset_x, inset_y);
             state.tab_strip.paint(hdc);
 
             let metrics = TerminalMetrics::measure(hdc, dpi);
+            state.terminal_metrics = Some(metrics);
 
             state.terminal_size = metrics.size(body_rect);
 
@@ -819,7 +1277,14 @@ unsafe fn paint_window(hwnd: HWND) {
             let id = state.tab_strip.active_tab().id;
 
             if let Some(frame) = state.sessions.frame(id) {
-                terminal::paint(hdc, body_rect, dpi, &metrics, &frame);
+                terminal::paint(
+                    hdc,
+                    body_rect,
+                    dpi,
+                    &metrics,
+                    &frame,
+                    state.selection.filter(|s| s.tab == id.0),
+                );
             }
         }
 

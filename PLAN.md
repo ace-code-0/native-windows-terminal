@@ -1,38 +1,36 @@
 # Development Plan
 
-## Current Status
+## Completed Milestones
 
-- [x] Native window prototype.
-- [x] Custom title-bar prototype.
-- [x] Tab management prototype.
-- [ ] Window and tab acceptance.
+- [x] Native window and title bar.
+- [x] Tab management and drag reordering.
+- [x] Per-monitor DPI support.
+- [x] Interactive PowerShell sessions via ConPTY.
+- [x] VT parsing and ANSI color rendering.
+- [x] Text selection and clipboard.
+- [x] Initial IME integration.
+- [x] Navigator window dragging.
 
-## Current Slice: Bug Fixes
+## Preview Release Gate
 
-- [ ] Fix tab layout overflow.
-- [ ] Fix stale layout during drag reordering.
-- [ ] Fix caption button press/release behavior.
-- [ ] Fix tab button click cancellation.
-- [ ] Handle DPI changes.
-- [ ] Review unsafe window state access.
-- [ ] Verify window and tab behavior.
+- [ ] Verify compact tab closing and overflow.
+- [ ] Verify stable new-tab button geometry.
+- [ ] Verify navigator frame padding.
+- [ ] Build and smoke-test release executable.
 
-## Next Slice: Session Service
+## Next Slices
 
-- [ ] Research existing ConPTY implementations.
-- [ ] Define session ownership and lifecycle.
-- [ ] Start a PowerShell process through ConPTY.
-- [ ] Verify input, output, resize, and shutdown.
-
-## Later
-
-- VT engine and terminal rendering.
-- Clipboard, Unicode, and IME.
-- Independent tab sessions.
-- TUI compatibility.
-- Performance and stability.
+- [ ] Scrollback and mouse wheel.
+- [ ] Session lifecycle and concurrent startup reliability.
+- [ ] Terminal keyboard and mouse protocol support.
+- [ ] TUI compatibility.
+- [ ] Unicode rendering and selection improvements.
+- [ ] Bracketed paste and terminal protocol responses.
+- [ ] Review unsafe Win32 state access.
+- [ ] Configuration and shell profiles.
+- [ ] Notifications and multiple windows.
 
 ## Workflow
 
-Small slices, short feedback loops, daily documentation updates.
-Refactor when needed. Do not refactor everything in advance.
+Small slices, short feedback loops and human acceptance.
+Refactor only when necessary.

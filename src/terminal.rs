@@ -1,3 +1,4 @@
+use crate::selection::Selection;
 use portable_pty::PtySize;
 
 use crate::{session::Frame, ui::Dpi};
@@ -74,6 +75,7 @@ mod tests {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct TerminalMetrics {
     pub cell_width: i32,
     pub cell_height: i32,
@@ -142,7 +144,14 @@ impl TerminalMetrics {
     }
 }
 
-pub unsafe fn paint(hdc: HDC, rect: RECT, dpi: Dpi, metrics: &TerminalMetrics, frame: &Frame) {
+pub unsafe fn paint(
+    hdc: HDC,
+    rect: RECT,
+    dpi: Dpi,
+    metrics: &TerminalMetrics,
+    frame: &Frame,
+    selection: Option<Selection>,
+) {
     unsafe {
         let font = font(dpi);
         let old_font = SelectObject(hdc, font);
@@ -156,6 +165,8 @@ pub unsafe fn paint(hdc: HDC, rect: RECT, dpi: Dpi, metrics: &TerminalMetrics, f
         let saved = SaveDC(hdc);
 
         IntersectClipRect(hdc, rect.left, rect.top, rect.right, rect.bottom);
+
+        let selection = selection.map(|s| s.normalized(frame));
 
         let fonts: Vec<HFONT> = (0..8).map(|style| styled_font(dpi, style)).collect();
 
@@ -215,6 +226,32 @@ pub unsafe fn paint(hdc: HDC, rect: RECT, dpi: Dpi, metrics: &TerminalMetrics, f
             }
         }
 
+        if let Some(selection) = selection {
+            let brush = CreateSolidBrush(hex_color(0x365D87));
+
+            for (row, cells) in frame.cells.iter().enumerate() {
+                for col in 0..cells.len() {
+                    if !selection.contains(row as u16, col as u16) {
+                        continue;
+                    }
+
+                    let x = left + col as i32 * metrics.cell_width;
+                    let y = top + row as i32 * metrics.cell_height;
+
+                    let area = RECT {
+                        left: x,
+                        top: y,
+                        right: x + metrics.cell_width,
+                        bottom: y + metrics.cell_height,
+                    };
+
+                    FillRect(hdc, &area, brush);
+                }
+            }
+
+            let _ = DeleteObject(brush);
+        }
+
         // Pass 2: glyphs at terminal cell coordinates.
         let mut last_style = usize::MAX;
 
@@ -251,7 +288,14 @@ pub unsafe fn paint(hdc: HDC, rect: RECT, dpi: Dpi, metrics: &TerminalMetrics, f
                     last_style = style;
                 }
 
-                SetTextColor(hdc, foreground);
+                SetTextColor(
+                    hdc,
+                    if selection.is_some_and(|s| s.contains(row as u16, col as u16)) {
+                        hex_color(0xFFFFFF)
+                    } else {
+                        foreground
+                    },
+                );
 
                 let x = left + col as i32 * metrics.cell_width;
                 let wide: Vec<u16> = text.encode_utf16().collect();
