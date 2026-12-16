@@ -58,6 +58,17 @@ fn ansi_color(color: vt100::Color, foreground: bool) -> COLORREF {
     }
 }
 
+fn cell_colors(cell: &vt100::Cell, selected: bool) -> (COLORREF, COLORREF) {
+    let foreground = ansi_color(cell.fgcolor(), true);
+    let background = ansi_color(cell.bgcolor(), false);
+
+    if cell.inverse() ^ selected {
+        (background, foreground)
+    } else {
+        (foreground, background)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,7 +93,7 @@ pub struct TerminalMetrics {
     pub padding: i32,
 }
 
-unsafe fn font(dpi: Dpi) -> HFONT {
+pub(crate) unsafe fn font(dpi: Dpi) -> HFONT {
     unsafe { styled_font(dpi, 0) }
 }
 
@@ -183,11 +194,9 @@ pub unsafe fn paint(
             while col < cells.len() {
                 let cell = &cells[col];
 
-                let background = if cell.inverse() {
-                    ansi_color(cell.fgcolor(), true)
-                } else {
-                    ansi_color(cell.bgcolor(), false)
-                };
+                let selected = selection.is_some_and(|s| s.contains(row as u16, col as u16));
+
+                let (_, background) = cell_colors(cell, selected);
 
                 let start = col;
                 col += 1;
@@ -196,11 +205,9 @@ pub unsafe fn paint(
                 while col < cells.len() {
                     let next = &cells[col];
 
-                    let next_bg = if next.inverse() {
-                        ansi_color(next.fgcolor(), true)
-                    } else {
-                        ansi_color(next.bgcolor(), false)
-                    };
+                    let selected = selection.is_some_and(|s| s.contains(row as u16, col as u16));
+
+                    let (_, next_bg) = cell_colors(next, selected);
 
                     if next_bg != background {
                         break;
@@ -226,32 +233,6 @@ pub unsafe fn paint(
             }
         }
 
-        if let Some(selection) = selection {
-            let brush = CreateSolidBrush(hex_color(0x365D87));
-
-            for (row, cells) in frame.cells.iter().enumerate() {
-                for col in 0..cells.len() {
-                    if !selection.contains(row as u16, col as u16) {
-                        continue;
-                    }
-
-                    let x = left + col as i32 * metrics.cell_width;
-                    let y = top + row as i32 * metrics.cell_height;
-
-                    let area = RECT {
-                        left: x,
-                        top: y,
-                        right: x + metrics.cell_width,
-                        bottom: y + metrics.cell_height,
-                    };
-
-                    FillRect(hdc, &area, brush);
-                }
-            }
-
-            let _ = DeleteObject(brush);
-        }
-
         // Pass 2: glyphs at terminal cell coordinates.
         let mut last_style = usize::MAX;
 
@@ -273,11 +254,9 @@ pub unsafe fn paint(
                     continue;
                 }
 
-                let foreground = if cell.inverse() {
-                    ansi_color(cell.bgcolor(), false)
-                } else {
-                    ansi_color(cell.fgcolor(), true)
-                };
+                let selected = selection.is_some_and(|s| s.contains(row as u16, col as u16));
+
+                let (foreground, _) = cell_colors(cell, selected);
 
                 let style = usize::from(cell.bold())
                     | (usize::from(cell.italic()) << 1)
@@ -288,14 +267,7 @@ pub unsafe fn paint(
                     last_style = style;
                 }
 
-                SetTextColor(
-                    hdc,
-                    if selection.is_some_and(|s| s.contains(row as u16, col as u16)) {
-                        hex_color(0xFFFFFF)
-                    } else {
-                        foreground
-                    },
-                );
+                SetTextColor(hdc, foreground);
 
                 let x = left + col as i32 * metrics.cell_width;
                 let wide: Vec<u16> = text.encode_utf16().collect();

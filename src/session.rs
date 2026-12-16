@@ -234,6 +234,20 @@ impl SessionService {
         }
     }
 
+    pub fn mouse_protocol(
+        &self,
+        id: TabId,
+    ) -> Option<(vt100::MouseProtocolMode, vt100::MouseProtocolEncoding)> {
+        let session = self.sessions.get(&id.0)?;
+        let screen = session.screen.lock().ok()?;
+        let screen = screen.parser.screen();
+
+        Some((
+            screen.mouse_protocol_mode(),
+            screen.mouse_protocol_encoding(),
+        ))
+    }
+
     pub fn cursor_position(&self, id: TabId) -> Option<(u16, u16)> {
         let session = self.sessions.get(&id.0)?;
         let screen = session.screen.lock().ok()?;

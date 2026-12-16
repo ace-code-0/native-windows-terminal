@@ -5,6 +5,8 @@ mod clipboard;
 mod ime;
 mod selection;
 
+mod mouse;
+mod navigator;
 mod session;
 mod tabs;
 mod terminal;

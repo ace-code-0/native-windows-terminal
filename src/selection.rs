@@ -59,7 +59,7 @@ impl Selection {
             return String::new();
         }
 
-        let (start, end) = self.bounds();
+        let (start, end) = selection.bounds();
         let mut lines = Vec::new();
 
         for (row, cells) in frame.cells.iter().enumerate() {

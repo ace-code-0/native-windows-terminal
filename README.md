@@ -59,3 +59,16 @@ Executable: `target/release/nwt.exe`
 - [Development plan](PLAN.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Engineering rules](AGENTS.md)
+
+## Latest Development Milestone
+
+- Stable navigator identities and inline tab closing.
+- Preferred-width limits during consecutive tab closing.
+- Native shutdown when closing the final tab.
+- Improved minimize and restore behavior.
+- Reverse-color text selection.
+- DPI-aware IME composition.
+- VT mouse reporting and initial Codex TUI compatibility.
+
+Scrollback and resize history preservation are the next
+development milestone.

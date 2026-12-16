@@ -55,6 +55,7 @@ pub struct TabId(pub u64);
 pub struct Tab {
     pub id: TabId,
     pub title: String,
+    preferred_width: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +147,14 @@ impl TabStrip {
         }
     }
 
+    pub fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn tab_at(&self, idx: usize) -> Option<&Tab> {
+        self.tabs.get(idx)
+    }
+
     pub fn id_at(&self, idx: usize) -> Option<TabId> {
         self.tabs.get(idx).map(|tab| tab.id)
     }
@@ -182,6 +191,7 @@ impl TabStrip {
         self.tabs.push(Tab {
             id,
             title: title.to_owned(),
+            preferred_width: self.dpi.px(TAB_MAX_WIDTH),
         });
         self.active_idx = self.tabs.len() - 1;
     }
@@ -204,6 +214,14 @@ impl TabStrip {
         } else {
             active.min(self.tabs.len() - 1)
         };
+
+        if self.tabs.len() == 1 {
+            self.closing = false;
+            self.cached_tabs.clear();
+            self.visible = 0..0;
+            self.hovered = TabHit::None;
+            return;
+        }
 
         if freeze {
             // Keep the rectangles in their original screen slots.
@@ -230,7 +248,20 @@ impl TabStrip {
                     slot.close_btn = closed_slot.close_btn;
                 }
 
+                // Preserve the close-button anchor without allowing
+                // the preceding tab to exceed the maximum width.
+                let max_width = self.dpi.px(TAB_MAX_WIDTH);
+
+                slot.bounds.left = slot.bounds.left.max(slot.bounds.right - max_width);
+
                 self.visible.end = previous + 1;
+            }
+
+            for index in self.visible.clone() {
+                let slot = &mut self.cached_tabs[index];
+                let preferred = self.tabs[index].preferred_width;
+
+                slot.bounds.left = slot.bounds.left.max(slot.bounds.right - preferred);
             }
 
             self.closing = true;
@@ -444,7 +475,7 @@ impl TabStrip {
 
             let preferred: Vec<i32> = self
                 .tabs
-                .iter()
+                .iter_mut()
                 .map(|tab| {
                     let wide = HSTRING::from(&tab.title);
                     let mut size = windows::Win32::Foundation::SIZE::default();
@@ -453,7 +484,10 @@ impl TabStrip {
 
                     let width = size.cx + dpi.px(14 + CLOSE_BTN_SIZE + CLOSE_BTN_RIGHT_PAD + 10);
 
-                    width.clamp(dpi.px(TAB_MIN_PREFERRED), dpi.px(TAB_MAX_WIDTH))
+                    tab.preferred_width =
+                        width.clamp(dpi.px(TAB_MIN_PREFERRED), dpi.px(TAB_MAX_WIDTH));
+
+                    tab.preferred_width
                 })
                 .collect();
 
@@ -543,8 +577,6 @@ impl TabStrip {
                     right: (x + hidden_width).min(right),
                     bottom: titlebar_height,
                 };
-
-                x += hidden_width + button_gap;
             }
 
             self.cached_new_btn = button_rect((right - button).max(0));

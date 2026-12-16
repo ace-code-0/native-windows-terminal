@@ -37,7 +37,39 @@ Refactor only when necessary.
 
 ## Post-preview Improvements
 
-- [ ] Inline close buttons in the navigator list.
-- [ ] Stable tab identifiers in the navigator.
-- [ ] Keep navigator open during consecutive tab closing.
-- [ ] Remove unused layout assignment warning.
+- [x] Inline close buttons in the navigator list.
+- [x] Stable tab identifiers in the navigator.
+- [x] Keep navigator open during consecutive tab closing.
+- [x] Remove unused layout assignment warning.
+
+
+## 2026-12-17 — Interaction and TUI Milestone
+
+### Accepted
+
+- [x] Minimize and restore without losing the terminal viewport.
+- [x] Preserve valid terminal dimensions during window transitions.
+- [x] Navigator inline close buttons.
+- [x] Stable tab identifiers.
+- [x] Consecutive closing with preferred-width limits.
+- [x] Restore natural layout when one tab remains.
+- [x] Close the window by closing the final tab.
+- [x] Reverse-color terminal selection.
+- [x] DPI-aware IME composition font and cursor positioning.
+- [x] TUI mouse reporting.
+- [x] Codex TUI mouse interaction.
+- [x] Shift-drag selection override.
+
+### Next Slice: Scrollback
+
+- [ ] Per-session scrollback buffer.
+- [ ] Mouse-wheel history navigation.
+- [ ] Preserve history during vertical resizing.
+- [ ] Reflow wrapped lines during horizontal resizing.
+- [ ] Separate normal and alternate screens.
+- [ ] Return to live viewport on keyboard input.
+- [ ] Configurable history capacity (initial default: 10000 lines).
+
+### Next Release
+
+v0.1.0-preview.2 after scrollback acceptance and release regression.
