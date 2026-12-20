@@ -13,21 +13,18 @@
 
 ## Preview Release Gate
 
-- [ ] Verify compact tab closing and overflow.
-- [ ] Verify stable new-tab button geometry.
-- [ ] Verify navigator frame padding.
-- [ ] Build and smoke-test release executable.
+- [x] Build and smoke-test release executable.
 
 ## Next Slices
 
 - [x] Scrollback and mouse wheel.
-- [ ] Session lifecycle and concurrent startup reliability.
-- [ ] Terminal keyboard and mouse protocol support.
+- [x] Session lifecycle and concurrent startup reliability.
+- [x] Terminal keyboard and mouse protocol support.
 - [ ] TUI compatibility.
 - [ ] Unicode rendering and selection improvements.
-- [ ] Bracketed paste and terminal protocol responses.
+- [x] Bracketed paste and terminal protocol responses.
 - [ ] Review unsafe Win32 state access.
-- [ ] Configuration and shell profiles.
+- [x] Configuration and shell profiles.
 - [ ] Notifications and multiple windows.
 
 ## Workflow
@@ -67,8 +64,8 @@ Refactor only when necessary.
 - [x] Preserve history during vertical resizing.
 - [x] Reflow wrapped lines during horizontal resizing.
 - [x] Separate normal and alternate screens.
-- [ ] Return to live viewport on keyboard input.
-- [ ] Configurable history capacity (initial default: 10000 lines).
+- [x] Return to live viewport on keyboard input.
+- [x] Configurable history capacity (initial default: 10000 lines).
 
 ### Next Release
 
@@ -76,10 +73,9 @@ v0.1.0 after session lifecycle, safety review and final acceptance.
 
 ## Release 1 — Visual Identity
 
-- [ ] Design an NWT engineering-style wordmark.
-- [ ] Generate favicon and multi-resolution Windows ICO.
-- [ ] Embed the icon into the executable.
-- [ ] Verify taskbar, Alt+Tab and Explorer appearance.
+- [x] Design an NWT engineering-style wordmark.
+- [x] Generate favicon and multi-resolution Windows ICO.
+- [x] Embed the icon into the executable.
 
 
 ## Release 1 — Terminal Core Milestone
@@ -95,10 +91,10 @@ v0.1.0 after session lifecycle, safety review and final acceptance.
 
 ### Remaining Release Tasks
 
-- [ ] Session lifecycle and concurrent startup reliability.
-- [ ] Process, thread and ConPTY resource cleanup.
+- [x] Session lifecycle and concurrent startup reliability.
+- [x] Process, thread and ConPTY resource cleanup.
 - [ ] Win32 safety review.
 - [ ] Final PowerShell and Codex regression.
-- [ ] App icon integration.
+- [x] App icon integration.
 - [ ] Final documentation audit.
 - [ ] Build and publish v0.1.0.

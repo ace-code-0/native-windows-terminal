@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod clipboard;
+mod config;
 mod ime;
 mod selection;
 
@@ -46,10 +47,21 @@ fn main() -> windows::core::Result<()> {
 
     unsafe {
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        loop {
+            let result = GetMessageW(&mut msg, None, 0, 0);
+
+            if result.0 == -1 {
+                session::finish_shutdown();
+                return Err(windows::core::Error::from_win32());
+            }
+
+            if result.0 == 0 {
+                break;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+    session::finish_shutdown();
     Ok(())
 }

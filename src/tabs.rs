@@ -96,6 +96,8 @@ pub struct TabStrip {
     visible: std::ops::Range<usize>,
     strip_right_limit: i32,
     closing: bool,
+    closing_since: std::time::Instant,
+    close_animation: Option<closing::Animation>,
     layout_size: (i32, i32, u32),
 }
 
@@ -115,9 +117,11 @@ impl TabStrip {
             visible: 0..0,
             strip_right_limit: 400,
             closing: false,
+            closing_since: std::time::Instant::now(),
+            close_animation: None,
             layout_size: (0, 0, 0),
         };
-        strip.add_tab("PowerShell 7");
+        strip.add_tab(crate::config::current().profile.title());
         strip
     }
 
@@ -181,7 +185,7 @@ impl TabStrip {
     }
 
     pub fn add_default_tab(&mut self) {
-        self.add_tab("PowerShell 7");
+        self.add_tab(crate::config::current().profile.title());
     }
 
     pub fn add_tab(&mut self, title: &str) {
@@ -203,7 +207,14 @@ impl TabStrip {
 
         self.drag = None;
 
+        self.close_animation = None;
+
         let freeze = self.visible.contains(&idx) && self.cached_tabs.len() == self.tabs.len();
+        let previous_widths: Vec<i32> = self
+            .cached_tabs
+            .iter()
+            .map(|slot| slot.bounds.right - slot.bounds.left)
+            .collect();
 
         let active = self.active_idx;
 
@@ -261,10 +272,24 @@ impl TabStrip {
                 let slot = &mut self.cached_tabs[index];
                 let preferred = self.tabs[index].preferred_width;
 
-                slot.bounds.left = slot.bounds.left.max(slot.bounds.right - preferred);
+                let original_index = if index >= idx { index + 1 } else { index };
+
+                let slot_width = slot.bounds.right - slot.bounds.left;
+                let previous_width = previous_widths[original_index];
+
+                let width = if previous_width > 0 {
+                    slot_width.min(previous_width)
+                } else {
+                    slot_width
+                };
+
+                let width = width.min(preferred).min(self.dpi.px(TAB_MAX_WIDTH));
+
+                slot.bounds.left = slot.bounds.right - width;
             }
 
             self.closing = true;
+            self.closing_since = std::time::Instant::now();
         } else {
             self.closing = false;
         }
@@ -273,7 +298,9 @@ impl TabStrip {
     }
 
     pub fn finish_closing(&mut self) -> bool {
-        std::mem::take(&mut self.closing)
+        let closing = std::mem::take(&mut self.closing);
+        let animating = self.close_animation.take().is_some();
+        closing || animating
     }
 
     pub fn select_tab(&mut self, idx: usize) {
@@ -436,6 +463,11 @@ impl TabStrip {
             }
 
             self.closing = false;
+
+            if self.layout_size != size {
+                self.close_animation = None;
+            }
+
             self.layout_size = size;
             self.dpi = dpi;
 
@@ -598,6 +630,7 @@ impl TabStrip {
 
             self.cached_new_btn.top += dy;
             self.cached_new_btn.bottom += dy;
+            self.apply_close_animation(std::time::Instant::now());
         }
     }
 
@@ -860,10 +893,11 @@ impl TabStrip {
                 let old_pen = SelectObject(hdc, pen);
                 let cx = (close_r.left + close_r.right) / 2;
                 let cy = (close_r.top + close_r.bottom) / 2;
-                let _ = MoveToEx(hdc, cx - self.dpi.px(4), cy - self.dpi.px(4), None);
-                let _ = LineTo(hdc, cx + self.dpi.px(5), cy + self.dpi.px(5));
-                let _ = MoveToEx(hdc, cx + self.dpi.px(4), cy - self.dpi.px(4), None);
-                let _ = LineTo(hdc, cx - self.dpi.px(5), cy + self.dpi.px(5));
+                let r = self.dpi.px(4).max(1);
+                let _ = MoveToEx(hdc, cx - r, cy - r, None);
+                let _ = LineTo(hdc, cx + r + 1, cy + r + 1);
+                let _ = MoveToEx(hdc, cx + r, cy - r, None);
+                let _ = LineTo(hdc, cx - r - 1, cy + r + 1);
                 SelectObject(hdc, old_pen);
                 let _ = DeleteObject(pen);
             }
@@ -874,3 +908,5 @@ impl TabStrip {
 fn point_in_rect(r: RECT, pt: POINT) -> bool {
     pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
 }
+
+mod closing;

@@ -6,7 +6,7 @@ A lightweight, native Windows terminal emulator written in Rust.
 
 ## Status
 
-**Early Preview — v0.1.0-preview.1**
+**Release 1 — v0.1.0**
 
 NWT can run interactive PowerShell 7 sessions through Windows ConPTY.
 
@@ -25,12 +25,12 @@ NWT can run interactive PowerShell 7 sessions through Windows ConPTY.
 
 ## Known Limitations
 
-- Scrollback navigation is not implemented.
+- Scrollback navigation and resize history preservation are implemented.
 - TUI compatibility is incomplete.
 - Unicode rendering and selection require further testing.
 - Session startup and shutdown require stability improvements.
 - Full terminal protocol responses are incomplete.
-- Configuration, profiles and themes are not yet available.
+- Themes and per-tab profile selection are not yet available.
 
 This is an experimental preview, not a production-ready terminal.
 
@@ -70,5 +70,20 @@ Executable: `target/release/nwt.exe`
 - DPI-aware IME composition.
 - VT mouse reporting and initial Codex TUI compatibility.
 
-Scrollback and resize history preservation are the next
-development milestone.
+Release 1 includes scrollback, shell profiles and configurable history capacity.
+
+## Configuration
+
+Optional configuration file:
+
+`%LOCALAPPDATA%\NWT\config.ini`
+
+Supported settings:
+
+- `profile=powershell7` (default)
+- `profile=windows-powershell`
+- `profile=cmd`
+- `history_capacity=10000` (default)
+- `history_capacity=0` disables scrollback.
+
+Restart NWT to apply changes.

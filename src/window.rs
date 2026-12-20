@@ -97,12 +97,19 @@ pub fn create_main_window() -> windows::core::Result<HWND> {
     unsafe {
         let hinstance = GetModuleHandleW(None)?;
         let class_name = w!("NwtMainWindowClass");
+        let icon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(
+            hinstance,
+            windows::core::PCWSTR(101usize as *const u16),
+        )
+        .unwrap_or_default();
 
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: icon,
+            hIconSm: icon,
             lpszClassName: class_name,
             ..Default::default()
         };
@@ -1105,6 +1112,7 @@ unsafe extern "system" fn wnd_proc(
                                 return LRESULT(0);
                             }
                             TabHit::CloseTab(idx) => {
+                                state.tab_strip.hold_closing(std::time::Instant::now());
                                 state.pressed_tab_btn = TabHit::CloseTab(idx);
                                 SetCapture(hwnd);
                                 return LRESULT(0);
@@ -1369,16 +1377,22 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_TIMER if wparam.0 == 1 => {
-                let changed = if let Some(state) = get_state(hwnd) {
+                let (changed, animating) = if let Some(state) = get_state(hwnd) {
                     state.sessions.sync(&state.tab_strip, state.terminal_size);
 
-                    state.sessions.take_dirty(state.tab_strip.active_tab().id)
+                    (
+                        state.sessions.take_dirty(state.tab_strip.active_tab().id),
+                        state.pressed_tab_btn == TabHit::None
+                            && state.tab_strip.tick_closing(std::time::Instant::now()),
+                    )
                 } else {
-                    false
+                    (false, false)
                 };
 
                 if changed {
                     let _ = InvalidateRect(hwnd, None, false);
+                } else if animating {
+                    invalidate_titlebar(hwnd);
                 }
 
                 LRESULT(0)

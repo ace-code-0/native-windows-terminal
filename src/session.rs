@@ -1,17 +1,16 @@
 use std::{
     collections::HashMap,
-    io::{Read, Write},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        mpsc::{self, Sender},
     },
-    thread,
-    time::Duration,
 };
 
 use crate::tabs::{TabId, TabStrip};
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use portable_pty::PtySize;
+
+mod worker;
 
 struct Screen {
     parser: vt100::Parser,
@@ -33,14 +32,19 @@ struct Session {
     dirty: Arc<AtomicBool>,
     input: Sender<Vec<u8>>,
     control: Sender<Control>,
+    stop: Arc<AtomicBool>,
     size: PtySize,
 }
 
 impl Session {
     fn start(size: PtySize) -> Self {
         let screen = Arc::new(Mutex::new(Screen {
-            parser: vt100::Parser::new(size.rows, size.cols, 10_000),
-            status: "Starting PowerShell 7...".into(),
+            parser: vt100::Parser::new(
+                size.rows,
+                size.cols,
+                crate::config::current().history_capacity,
+            ),
+            status: format!("Starting {}...", crate::config::current().profile.title()),
         }));
 
         let dirty = Arc::new(AtomicBool::new(true));
@@ -52,25 +56,34 @@ impl Session {
         let shared = Arc::clone(&screen);
         let changed = Arc::clone(&dirty);
 
-        thread::spawn(move || {
-            if let Err(error) = run_session(
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+
+        let started = worker::spawn(Arc::clone(&stop), move || {
+            if let Err(error) = worker::run_session(
                 size,
                 input_rx,
                 control_rx,
                 response_input,
                 Arc::clone(&shared),
                 Arc::clone(&changed),
+                worker_stop,
             ) {
                 shared.lock().unwrap().status = format!("Session error: {error}");
                 changed.store(true, Ordering::Release);
             }
         });
 
+        if let Err(error) = started {
+            screen.lock().unwrap().status = format!("Unable to start session: {error}");
+        }
+
         Self {
             screen,
             dirty,
             input,
             control,
+            stop,
             size,
         }
     }
@@ -110,109 +123,14 @@ impl Session {
     }
 }
 
-fn run_session(
-    size: PtySize,
-    input: Receiver<Vec<u8>>,
-    control: Receiver<Control>,
-    response_input: Sender<Vec<u8>>,
-    screen: Arc<Mutex<Screen>>,
-    dirty: Arc<AtomicBool>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let pty = native_pty_system().openpty(size)?;
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
 
-    let mut reader = pty.master.try_clone_reader()?;
-    let mut writer = pty.master.take_writer()?;
-
-    let output_screen = Arc::clone(&screen);
-    let output_dirty = Arc::clone(&dirty);
-
-    // Output must remain drained independently of process control.
-    thread::spawn(move || {
-        let mut buffer = [0u8; 8192];
-
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => {
-                    let responses = {
-                        let mut screen = output_screen.lock().unwrap();
-
-                        screen.parser.process(&buffer[..count]);
-                        screen.parser.take_responses()
-                    };
-
-                    if !responses.is_empty() {
-                        let _ = response_input.send(responses);
-                    }
-
-                    output_dirty.store(true, Ordering::Release);
-                }
-                Err(_) => break,
-            }
-        }
-    });
-
-    // Blocking pipe writes never run on the UI thread.
-    thread::spawn(move || {
-        while let Ok(bytes) = input.recv() {
-            if writer.write_all(&bytes).is_err() {
-                break;
-            }
-
-            if writer.flush().is_err() {
-                break;
-            }
-        }
-    });
-
-    let command = CommandBuilder::new("pwsh.exe");
-
-    let mut child = pty.slave.spawn_command(command)?;
-    drop(pty.slave);
-
-    screen.lock().unwrap().status.clear();
-    dirty.store(true, Ordering::Release);
-
-    let result = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                break format!("Process exited: {status}");
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-
-                break format!("Process error: {error}");
-            }
-            Ok(None) => {}
-        }
-
-        match control.recv_timeout(Duration::from_millis(30)) {
-            Ok(Control::Resize(size)) => {
-                if pty.master.resize(size).is_ok() {
-                    screen.lock().unwrap().parser.set_size(size.rows, size.cols);
-
-                    dirty.store(true, Ordering::Release);
-                }
-            }
-
-            Err(RecvTimeoutError::Timeout) => {}
-
-            Err(RecvTimeoutError::Disconnected) => {
-                let _ = child.kill();
-                let _ = child.wait();
-
-                break "Session closed".into();
-            }
-        }
-    };
-
-    drop(pty.master);
-
-    screen.lock().unwrap().status = result;
-    dirty.store(true, Ordering::Release);
-
-    Ok(())
+pub fn finish_shutdown() {
+    worker::finish_shutdown();
 }
 
 #[derive(Default)]
@@ -222,6 +140,7 @@ pub struct SessionService {
 
 impl SessionService {
     pub fn sync(&mut self, tabs: &TabStrip, size: PtySize) {
+        worker::reap_finished();
         let items = tabs.menu_items();
 
         self.sessions
@@ -515,3 +434,6 @@ mod protocol_tests {
         assert_eq!(parser.take_responses(), b"\x1b[8;30;100t".to_vec());
     }
 }
+
+#[cfg(test)]
+mod lifecycle_tests;
