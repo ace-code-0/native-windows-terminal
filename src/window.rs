@@ -221,45 +221,12 @@ unsafe fn close_id_or_window(hwnd: HWND, state: &mut WindowState, id: crate::tab
     }
 }
 
-unsafe fn show_tab_context(hwnd: HWND, id: crate::tabs::TabId) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_STRING, TPM_NONOTIFY,
-        TPM_RETURNCMD, TrackPopupMenu,
-    };
-
+unsafe fn show_context(hwnd: HWND, x: i32, action: NavAction) {
     unsafe {
-        let Ok(menu) = CreatePopupMenu() else {
-            return;
-        };
-
-        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Close tab"));
-
-        let mut point = POINT::default();
-
-        let selected = if GetCursorPos(&mut point).is_ok() {
-            TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_NONOTIFY,
-                point.x,
-                point.y,
-                0,
-                hwnd,
-                None,
-            )
-            .0
-        } else {
-            0
-        };
-
-        let _ = DestroyMenu(menu);
-
-        if selected == 1 {
-            if let Some(state) = get_state(hwnd) {
-                close_id_or_window(hwnd, state, id);
-            }
-
-            let _ = InvalidateRect(hwnd, None, false);
+        if let Some(state) = get_state(hwnd) {
+            state.navigator.open_context(x, action);
         }
+        let _ = InvalidateRect(hwnd, None, false);
     }
 }
 
@@ -1142,6 +1109,7 @@ unsafe extern "system" fn wnd_proc(
                 let x = (lparam.0 & 0xFFFF) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
 
+                let mut choose_font = false;
                 let handled = if let Some(state) = get_state(hwnd) {
                     if let Some(pressed) = state.navigator.pressed.take() {
                         let hit = state.navigator.hit(&state.tab_strip, client, dpi, x, y);
@@ -1157,7 +1125,15 @@ unsafe extern "system" fn wnd_proc(
                                 NavAction::Close(id) => {
                                     state.selection = None;
                                     close_id_or_window(hwnd, state, id);
-                                    state.navigator.hovered = None;
+                                    if state.navigator.is_context() {
+                                        state.navigator.close();
+                                    } else {
+                                        state.navigator.hovered = None;
+                                    }
+                                }
+                                NavAction::Font => {
+                                    state.navigator.close();
+                                    choose_font = true;
                                 }
                             }
                         }
@@ -1171,6 +1147,15 @@ unsafe extern "system" fn wnd_proc(
 
                 if handled {
                     let _ = ReleaseCapture();
+
+                    if choose_font && crate::font::choose(hwnd, dpi) {
+                        if let Some(state) = get_state(hwnd) {
+                            state.terminal_metrics = None;
+                            state.selection = None;
+                        }
+                        crate::ime::set_font(hwnd, dpi);
+                    }
+
                     let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
                 }
@@ -1376,6 +1361,11 @@ unsafe extern "system" fn wnd_proc(
                 LRESULT(0)
             }
 
+            crate::notification::MESSAGE => {
+                crate::notification::callback(hwnd, lparam.0 as u32);
+                LRESULT(0)
+            }
+
             WM_TIMER if wparam.0 == 1 => {
                 let (changed, animating) = if let Some(state) = get_state(hwnd) {
                     state.sessions.sync(&state.tab_strip, state.terminal_size);
@@ -1395,7 +1385,41 @@ unsafe extern "system" fn wnd_proc(
                     invalidate_titlebar(hwnd);
                 }
 
+                let (message, bell) = get_state(hwnd)
+                    .map(|state| state.sessions.take_attention())
+                    .unwrap_or_default();
+
+                if let Some(message) = message {
+                    crate::notification::show(hwnd, &message);
+                }
+                if bell {
+                    crate::notification::flash(hwnd);
+                }
+
                 LRESULT(0)
+            }
+
+            windows::Win32::UI::WindowsAndMessaging::WM_NCRBUTTONDOWN
+                if wparam.0 as u32 == HTCAPTION =>
+            {
+                LRESULT(0)
+            }
+
+            windows::Win32::UI::WindowsAndMessaging::WM_NCRBUTTONUP
+                if wparam.0 as u32 == HTCAPTION =>
+            {
+                let mut point = POINT {
+                    x: (lparam.0 & 0xFFFF) as i16 as i32,
+                    y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+                };
+
+                let _ = ScreenToClient(hwnd, &mut point);
+                if point.y >= 0 && point.y < dpi.px(TITLEBAR_HEIGHT) {
+                    show_context(hwnd, point.x, NavAction::Font);
+                    LRESULT(0)
+                } else {
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
             }
 
             windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP => {
@@ -1403,14 +1427,17 @@ unsafe extern "system" fn wnd_proc(
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
 
                 if y >= 0 && y < dpi.px(TITLEBAR_HEIGHT) {
-                    let id =
+                    let action =
                         get_state(hwnd).and_then(|state| match state.tab_strip.hit_test(x, y) {
-                            TabHit::Tab(idx) | TabHit::CloseTab(idx) => state.tab_strip.id_at(idx),
+                            TabHit::Tab(idx) | TabHit::CloseTab(idx) => {
+                                state.tab_strip.id_at(idx).map(NavAction::Close)
+                            }
+                            TabHit::Overflow | TabHit::None => Some(NavAction::Font),
                             _ => None,
                         });
 
-                    if let Some(id) = id {
-                        show_tab_context(hwnd, id);
+                    if let Some(action) = action {
+                        show_context(hwnd, x, action);
                         return LRESULT(0);
                     }
                 }
@@ -1519,6 +1546,19 @@ unsafe extern "system" fn wnd_proc(
 
                 if msg == 0x0104 && (lparam.0 & (1 << 29)) != 0 {
                     modifiers.alt = true;
+                }
+
+                // Open the native font picker without holding WindowState.
+                if modifiers.ctrl && modifiers.shift && !modifiers.alt && wparam.0 == 0x46 {
+                    if (lparam.0 & (1 << 30)) == 0 && crate::font::choose(hwnd, dpi) {
+                        if let Some(state) = get_state(hwnd) {
+                            state.terminal_metrics = None;
+                            state.selection = None;
+                        }
+                        crate::ime::set_font(hwnd, dpi);
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    return LRESULT(0);
                 }
 
                 // Preserve the native Alt+F4 window action.
@@ -1657,6 +1697,7 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_DESTROY => {
+                crate::notification::remove(hwnd);
                 let _ = KillTimer(hwnd, 1);
 
                 if let Some(state) = get_state(hwnd) {

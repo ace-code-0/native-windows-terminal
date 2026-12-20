@@ -3,12 +3,9 @@ use portable_pty::PtySize;
 
 use crate::{session::Frame, ui::Dpi};
 
-use windows::{
-    Win32::{
-        Foundation::{COLORREF, RECT, SIZE},
-        Graphics::Gdi::*,
-    },
-    core::w,
+use windows::Win32::{
+    Foundation::{COLORREF, RECT, SIZE},
+    Graphics::Gdi::*,
 };
 
 const PALETTE: [u32; 16] = [
@@ -98,9 +95,11 @@ pub(crate) unsafe fn font(dpi: Dpi) -> HFONT {
 }
 
 unsafe fn styled_font(dpi: Dpi, style: usize) -> HFONT {
+    let settings = crate::font::current();
+    let face: Vec<u16> = settings.family.encode_utf16().chain(Some(0)).collect();
     unsafe {
         CreateFontW(
-            dpi.px(-18),
+            dpi.px(-settings.logical_pixels()),
             0,
             0,
             0,
@@ -117,7 +116,7 @@ unsafe fn styled_font(dpi: Dpi, style: usize) -> HFONT {
             CLIP_DEFAULT_PRECIS.0 as u32,
             CLEARTYPE_QUALITY.0 as u32,
             FIXED_PITCH.0 as u32,
-            w!("Consolas"),
+            windows::core::PCWSTR(face.as_ptr()),
         )
     }
 }
@@ -136,7 +135,9 @@ impl TerminalMetrics {
 
             Self {
                 cell_width: size.cx.max(1),
-                cell_height: size.cy.max(dpi.px(22)),
+                cell_height: size
+                    .cy
+                    .max(dpi.px(crate::font::current().logical_pixels() + 4)),
                 padding: dpi.px(8),
             }
         }

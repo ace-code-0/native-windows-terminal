@@ -6,7 +6,7 @@ A lightweight, native Windows terminal emulator written in Rust.
 
 ## Status
 
-**Release 1 — v0.1.0**
+**v0.1.1**
 
 NWT can run interactive PowerShell 7 sessions through Windows ConPTY.
 

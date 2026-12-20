@@ -12,6 +12,9 @@ use portable_pty::PtySize;
 
 mod worker;
 
+#[cfg(test)]
+mod attention_tests;
+
 struct Screen {
     parser: vt100::Parser,
     status: String,
@@ -274,6 +277,23 @@ impl SessionService {
         self.sessions
             .get(&id.0)
             .is_some_and(|session| session.dirty.swap(false, Ordering::AcqRel))
+    }
+
+    pub fn take_attention(&self) -> (Option<String>, bool) {
+        let mut notification = None;
+        let mut bell = false;
+
+        for session in self.sessions.values() {
+            if let Ok(mut screen) = session.screen.lock() {
+                let (message, pending_bell) = screen.parser.take_attention();
+                if message.is_some() {
+                    notification = message;
+                }
+                bell |= pending_bell;
+            }
+        }
+
+        (notification, bell)
     }
 
     pub fn shutdown(&mut self) {

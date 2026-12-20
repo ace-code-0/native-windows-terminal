@@ -81,6 +81,8 @@ pub struct Screen {
 
     errors: usize,
     responses: Vec<u8>,
+    pending_notification: Option<String>,
+    pending_bell: bool,
 }
 
 impl Screen {
@@ -109,7 +111,13 @@ impl Screen {
 
             errors: 0,
             responses: Vec::new(),
+            pending_notification: None,
+            pending_bell: false,
         }
+    }
+
+    pub(crate) fn take_attention(&mut self) -> (Option<String>, bool) {
+        (self.pending_notification.take(), std::mem::take(&mut self.pending_bell))
     }
 
     pub(crate) fn take_responses(&mut self) -> Vec<u8> {
@@ -1063,6 +1071,7 @@ impl Screen {
 
     fn bel(&mut self) {
         self.audible_bell_count += 1;
+        self.pending_bell = true;
     }
 
     fn bs(&mut self) {
@@ -1120,6 +1129,8 @@ impl Screen {
     fn ris(&mut self) {
         let title = self.title.clone();
         let icon_name = self.icon_name.clone();
+        let pending_notification = self.pending_notification.take();
+        let pending_bell = self.pending_bell;
         let audible_bell_count = self.audible_bell_count;
         let visual_bell_count = self.visual_bell_count;
         let errors = self.errors;
@@ -1132,6 +1143,8 @@ impl Screen {
 
         self.title = title;
         self.icon_name = icon_name;
+        self.pending_notification = pending_notification;
+        self.pending_bell = pending_bell;
         self.audible_bell_count = audible_bell_count;
         self.visual_bell_count = visual_bell_count;
         self.errors = errors;
@@ -1785,6 +1798,24 @@ impl vte::Perform for Screen {
                 self.responses.extend_from_slice(
                     b"\x1b]12;rgb:dddd/dddd/dddd\x1b\\"
                 );
+            }
+            (Some(&b"9"), Some(first)) => {
+                // Other numeric OSC 9 subcommands (e.g. progress) are not notifications.
+                if !(params.len() > 2 && !first.is_empty()
+                    && first.iter().all(|b| b.is_ascii_digit()))
+                {
+                    let message = params[1..].iter()
+                        .map(|part| String::from_utf8_lossy(part))
+                        .collect::<Vec<_>>()
+                        .join(";");
+                    let message: String = message.chars()
+                        .filter(|c| !c.is_control())
+                        .take(240)
+                        .collect();
+                    if !message.trim().is_empty() {
+                        self.pending_notification = Some(message);
+                    }
+                }
             }
             (Some(&b"0"), Some(s)) => self.osc0(s),
             (Some(&b"1"), Some(s)) => self.osc1(s),

@@ -29,6 +29,8 @@ impl Profile {
 pub struct Config {
     pub profile: Profile,
     pub history_capacity: usize,
+    pub font_family: String,
+    pub font_size_tenths: i32,
 }
 
 impl Default for Config {
@@ -36,6 +38,8 @@ impl Default for Config {
         Self {
             profile: Profile::PowerShell7,
             history_capacity: 10_000,
+            font_family: "Consolas".into(),
+            font_size_tenths: 135,
         }
     }
 }
@@ -66,6 +70,21 @@ impl Config {
                         _ => config.profile,
                     };
                 }
+                "font_family" => {
+                    if !value.is_empty()
+                        && value.encode_utf16().count() <= 31
+                        && !value.chars().any(char::is_control)
+                    {
+                        config.font_family = value.into();
+                    }
+                }
+                "font_size" => {
+                    if let Ok(size) = value.parse::<f64>() {
+                        if size.is_finite() {
+                            config.font_size_tenths = (size.clamp(6.0, 72.0) * 10.0).round() as i32;
+                        }
+                    }
+                }
                 "history_capacity" => {
                     if let Ok(capacity) = value.parse::<usize>() {
                         config.history_capacity = capacity.min(1_000_000);
@@ -91,6 +110,37 @@ impl Config {
             .map(|text| Self::parse(&text))
             .unwrap_or_default()
     }
+}
+
+pub fn save_font(family: &str, size_tenths: i32) -> std::io::Result<()> {
+    let path = Config::path();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+
+    let mut output = String::new();
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        if line
+            .split_once('=')
+            .is_some_and(|(key, _)| matches!(key.trim(), "font_family" | "font_size"))
+        {
+            continue;
+        }
+        output.push_str(line);
+        output.push('\n');
+    }
+
+    output.push_str(&format!(
+        "font_family={family}\nfont_size={}.{}\n",
+        size_tenths / 10,
+        size_tenths % 10
+    ));
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, output)
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();

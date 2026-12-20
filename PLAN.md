@@ -25,7 +25,8 @@
 - [x] Bracketed paste and terminal protocol responses.
 - [ ] Review unsafe Win32 state access.
 - [x] Configuration and shell profiles.
-- [ ] Notifications and multiple windows.
+- [x] Terminal notifications (OSC 9 and BEL).
+- [ ] Multiple windows.
 
 ## Workflow
 

@@ -3,7 +3,9 @@
 
 mod clipboard;
 mod config;
+mod font;
 mod ime;
+mod notification;
 mod selection;
 
 mod keyboard;

@@ -27,6 +27,11 @@ impl Parser {
         }
     }
 
+    /// Retrieves the most recent OSC 9 notification and pending audible bell.
+    pub fn take_attention(&mut self) -> (Option<String>, bool) {
+        self.screen.take_attention()
+    }
+
     /// Retrieves pending terminal protocol responses.
     pub fn take_responses(&mut self) -> Vec<u8> {
         self.screen.take_responses()

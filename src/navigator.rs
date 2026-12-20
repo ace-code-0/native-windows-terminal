@@ -13,6 +13,7 @@ use windows::Win32::{
 pub enum Action {
     Select(TabId),
     Close(TabId),
+    Font,
 }
 
 #[derive(Default)]
@@ -20,7 +21,14 @@ pub struct Navigator {
     pub open: bool,
     pub pressed: Option<Action>,
     pub hovered: Option<Action>,
+    context: Option<Context>,
     first: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Context {
+    x: i32,
+    action: Action,
 }
 
 struct Layout {
@@ -45,9 +53,10 @@ impl Layout {
 
 impl Navigator {
     pub fn toggle(&mut self, tabs: &TabStrip) {
-        if self.open {
+        if self.open && self.context.is_none() {
             self.close();
         } else {
+            self.close();
             self.open = true;
             self.first = (0..tabs.len())
                 .find(|&i| tabs.id_at(i) == Some(tabs.active_tab().id))
@@ -55,7 +64,18 @@ impl Navigator {
         }
     }
 
+    pub fn open_context(&mut self, x: i32, action: Action) {
+        self.close();
+        self.context = Some(Context { x, action });
+        self.open = true;
+    }
+
+    pub fn is_context(&self) -> bool {
+        self.context.is_some()
+    }
+
     pub fn close(&mut self) {
+        self.context = None;
         self.open = false;
         self.pressed = None;
         self.hovered = None;
@@ -64,6 +84,30 @@ impl Navigator {
     fn layout(&self, tabs: &TabStrip, client: RECT, dpi: Dpi) -> Option<Layout> {
         if !self.open {
             return None;
+        }
+
+        if let Some(context) = self.context {
+            let width = dpi.px(260).min(client.right.max(0));
+            let top = dpi.px(TITLEBAR_HEIGHT);
+            let row_height = dpi.px(32).max(1);
+            let left = context.x.clamp(0, (client.right - width).max(0));
+
+            if width < dpi.px(80) || client.bottom - top < row_height {
+                return None;
+            }
+
+            return Some(Layout {
+                bounds: RECT {
+                    left,
+                    top,
+                    right: left + width,
+                    bottom: top + row_height,
+                },
+                first: 0,
+                rows: 1,
+                row_height,
+                close_width: 0,
+            });
         }
 
         let left = tabs.overflow_rect().left.max(0);
@@ -101,6 +145,10 @@ impl Navigator {
             return None;
         }
 
+        if let Some(context) = self.context {
+            return Some(context.action);
+        }
+
         let index = layout.first + ((y - r.top) / layout.row_height) as usize;
 
         let id = tabs.id_at(index)?;
@@ -113,6 +161,9 @@ impl Navigator {
     }
 
     pub fn scroll(&mut self, tabs: &TabStrip, client: RECT, dpi: Dpi, delta: i32) {
+        if self.context.is_some() {
+            return;
+        }
         if let Some(layout) = self.layout(tabs, client, dpi) {
             let steps = (delta.abs() / 120).max(1) as usize * 3;
 
@@ -140,6 +191,39 @@ impl Navigator {
             let old_mode = SetBkMode(hdc, TRANSPARENT);
 
             fill(hdc, layout.bounds, 0x002C2926);
+
+            if let Some(context) = self.context {
+                let row = layout.row(0);
+                if self.hovered == Some(context.action) {
+                    fill(hdc, row, 0x00413C36);
+                }
+
+                SetTextColor(hdc, COLORREF(0x00E6E6E6));
+                let label = match context.action {
+                    Action::Font => "Terminal Font...",
+                    Action::Close(_) => "Close tab",
+                    Action::Select(_) => "Select tab",
+                };
+
+                let mut text_rect = RECT {
+                    left: row.left + dpi.px(12),
+                    right: row.right - dpi.px(8),
+                    ..row
+                };
+
+                let mut wide: Vec<u16> = label.encode_utf16().collect();
+                DrawTextW(
+                    hdc,
+                    &mut wide,
+                    &mut text_rect,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+
+                let _ = SetBkMode(hdc, BACKGROUND_MODE(old_mode as _));
+                SelectObject(hdc, old_font);
+                let _ = DeleteObject(font);
+                return;
+            }
 
             for i in 0..layout.rows {
                 let Some(tab) = tabs.tab_at(layout.first + i) else {
