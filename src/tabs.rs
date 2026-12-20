@@ -579,7 +579,25 @@ impl TabStrip {
                 };
             }
 
-            self.cached_new_btn = button_rect((right - button).max(0));
+            let preferred_total: i64 = preferred.iter().map(|&width| i64::from(width)).sum::<i64>()
+                + i64::from(gap) * self.tabs.len().saturating_sub(1) as i64;
+
+            let pinned = overflow || preferred_total >= i64::from(budget);
+
+            let fixed = (right - button).max(0);
+
+            let new_button_x = if pinned { fixed } else { x.min(fixed) };
+
+            self.cached_new_btn = button_rect(new_button_x);
+
+            let tab_center_y = (dpi.px(TAB_TOP) + titlebar_height) / 2;
+
+            let button_center_y = (self.cached_new_btn.top + self.cached_new_btn.bottom) / 2;
+
+            let dy = tab_center_y - button_center_y;
+
+            self.cached_new_btn.top += dy;
+            self.cached_new_btn.bottom += dy;
         }
     }
 
@@ -611,16 +629,36 @@ impl TabStrip {
                 FillRect(hdc, &self.cached_new_btn, hover_bg);
                 let _ = DeleteObject(hover_bg);
             }
-            let pen = CreatePen(PS_SOLID, self.dpi.px(1), COLORREF(0x00D8_D8D8));
-            let old_pen = SelectObject(hdc, pen);
             let cx = (self.cached_new_btn.left + self.cached_new_btn.right) / 2;
+
             let cy = (self.cached_new_btn.top + self.cached_new_btn.bottom) / 2;
-            let _ = MoveToEx(hdc, cx - self.dpi.px(6), cy, None);
-            let _ = LineTo(hdc, cx + self.dpi.px(7), cy);
-            let _ = MoveToEx(hdc, cx, cy - self.dpi.px(6), None);
-            let _ = LineTo(hdc, cx, cy + self.dpi.px(7));
-            SelectObject(hdc, old_pen);
-            let _ = DeleteObject(pen);
+
+            let stroke = self.dpi.px(1).max(1);
+            let arm = self.dpi.px(6);
+
+            let x = cx - stroke / 2;
+            let y = cy - stroke / 2;
+
+            let horizontal = RECT {
+                left: x - arm,
+                right: x + stroke + arm,
+                top: y,
+                bottom: y + stroke,
+            };
+
+            let vertical = RECT {
+                left: x,
+                right: x + stroke,
+                top: y - arm,
+                bottom: y + stroke + arm,
+            };
+
+            let brush = CreateSolidBrush(COLORREF(0x00D8_D8D8));
+
+            FillRect(hdc, &horizontal, brush);
+            FillRect(hdc, &vertical, brush);
+
+            let _ = DeleteObject(brush);
 
             if self.cached_hidden.right > self.cached_hidden.left {
                 let hidden = self.tabs.len().saturating_sub(self.visible.len());

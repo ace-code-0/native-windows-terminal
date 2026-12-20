@@ -20,7 +20,7 @@
 
 ## Next Slices
 
-- [ ] Scrollback and mouse wheel.
+- [x] Scrollback and mouse wheel.
 - [ ] Session lifecycle and concurrent startup reliability.
 - [ ] Terminal keyboard and mouse protocol support.
 - [ ] TUI compatibility.
@@ -62,14 +62,43 @@ Refactor only when necessary.
 
 ### Next Slice: Scrollback
 
-- [ ] Per-session scrollback buffer.
-- [ ] Mouse-wheel history navigation.
-- [ ] Preserve history during vertical resizing.
-- [ ] Reflow wrapped lines during horizontal resizing.
-- [ ] Separate normal and alternate screens.
+- [x] Per-session scrollback buffer.
+- [x] Mouse-wheel history navigation.
+- [x] Preserve history during vertical resizing.
+- [x] Reflow wrapped lines during horizontal resizing.
+- [x] Separate normal and alternate screens.
 - [ ] Return to live viewport on keyboard input.
 - [ ] Configurable history capacity (initial default: 10000 lines).
 
 ### Next Release
 
-v0.1.0-preview.2 after scrollback acceptance and release regression.
+v0.1.0 after session lifecycle, safety review and final acceptance.
+
+## Release 1 — Visual Identity
+
+- [ ] Design an NWT engineering-style wordmark.
+- [ ] Generate favicon and multi-resolution Windows ICO.
+- [ ] Embed the icon into the executable.
+- [ ] Verify taskbar, Alt+Tab and Explorer appearance.
+
+
+## Release 1 — Terminal Core Milestone
+
+- [x] Scrollback navigation and draggable scrollbar.
+- [x] Vertical resize history preservation.
+- [x] Normal-screen horizontal reflow.
+- [x] Baseline VT keyboard and mouse input.
+- [x] Bracketed paste.
+- [x] Basic terminal query responses.
+- [x] Adaptive new-tab button positioning.
+- [x] Symmetric DPI-aware new-tab icon.
+
+### Remaining Release Tasks
+
+- [ ] Session lifecycle and concurrent startup reliability.
+- [ ] Process, thread and ConPTY resource cleanup.
+- [ ] Win32 safety review.
+- [ ] Final PowerShell and Codex regression.
+- [ ] App icon integration.
+- [ ] Final documentation audit.
+- [ ] Build and publish v0.1.0.

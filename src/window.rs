@@ -59,6 +59,7 @@ struct WindowState {
     selection: Option<Selection>,
     selecting: bool,
     terminal_mouse: Option<crate::mouse::Capture>,
+    scrollbar_drag: Option<i32>,
     frame_zoomed: bool,
     terminal_metrics: Option<TerminalMetrics>,
     pending_surrogate: Option<u16>,
@@ -78,6 +79,7 @@ impl WindowState {
             selection: None,
             selecting: false,
             terminal_mouse: None,
+            scrollbar_drag: None,
             frame_zoomed: false,
             terminal_metrics: None,
             pending_surrogate: None,
@@ -333,20 +335,15 @@ unsafe fn paste_clipboard(hwnd: HWND) {
             return;
         };
 
-        let text = text.replace("\r\n", "\r").replace('\n', "\r");
-
         if let Some(state) = get_state(hwnd) {
             state.selection = None;
 
-            state
-                .sessions
-                .send(state.tab_strip.active_tab().id, text.as_bytes());
+            state.sessions.paste(state.tab_strip.active_tab().id, &text);
         }
 
         let _ = InvalidateRect(hwnd, None, false);
     }
 }
-
 unsafe fn update_ime_position(hwnd: HWND) {
     unsafe {
         let position = get_state(hwnd).and_then(|state| {
@@ -580,6 +577,112 @@ unsafe fn route_terminal_mouse(
     }
 }
 
+unsafe fn route_scrollbar(hwnd: HWND, msg: u32, lparam: LPARAM, dpi: Dpi) -> bool {
+    if !matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE) {
+        return false;
+    }
+
+    unsafe {
+        let x = (lparam.0 & 0xFFFF) as i16 as i32;
+        let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+        let mut client = RECT::default();
+        let _ = GetClientRect(hwnd, &mut client);
+
+        let mut begin = false;
+        let mut end = false;
+
+        let handled = {
+            let Some(state) = get_state(hwnd) else {
+                return false;
+            };
+
+            let id = state.tab_strip.active_tab().id;
+
+            let geometry = state
+                .sessions
+                .scroll_info(id)
+                .and_then(|info| crate::scrollbar::Geometry::new(client, dpi, info));
+
+            if let Some(grab) = state.scrollbar_drag {
+                if let Some(geometry) = geometry {
+                    state
+                        .sessions
+                        .set_scroll_offset(id, geometry.offset_at(y, grab));
+                }
+
+                if msg == WM_LBUTTONUP {
+                    state.scrollbar_drag = None;
+                    end = true;
+                }
+
+                true
+            } else if msg == WM_LBUTTONDOWN
+                && GetCapture() != hwnd
+                && state.terminal_mouse.is_none()
+                && state
+                    .navigator
+                    .hit(&state.tab_strip, client, dpi, x, y)
+                    .is_none()
+            {
+                if let Some(geometry) = geometry {
+                    if geometry.contains(x, y) {
+                        let grab = geometry.grab(y);
+
+                        state.selection = None;
+                        state.scrollbar_drag = Some(grab);
+
+                        state
+                            .sessions
+                            .set_scroll_offset(id, geometry.offset_at(y, grab));
+
+                        begin = true;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+
+        if begin {
+            SetCapture(hwnd);
+
+            if GetCapture() != hwnd {
+                if let Some(state) = get_state(hwnd) {
+                    state.scrollbar_drag = None;
+                }
+            }
+        }
+
+        if end {
+            let _ = ReleaseCapture();
+        }
+
+        if handled {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+
+        handled
+    }
+}
+
+fn key_modifiers() -> crate::keyboard::Modifiers {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+
+    unsafe {
+        crate::keyboard::Modifiers {
+            shift: GetKeyState(0x10) < 0,
+            ctrl: GetKeyState(0x11) < 0,
+            alt: GetKeyState(0x12) < 0,
+        }
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -591,6 +694,10 @@ unsafe extern "system" fn wnd_proc(
         use windows::Win32::UI::WindowsAndMessaging::{
             KillTimer, SetTimer, WM_CHAR, WM_KEYDOWN, WM_TIMER,
         };
+
+        if route_scrollbar(hwnd, msg, lparam, dpi) {
+            return LRESULT(0);
+        }
 
         if route_terminal_mouse(hwnd, msg, wparam, lparam, dpi) {
             return LRESULT(0);
@@ -1183,6 +1290,9 @@ unsafe extern "system" fn wnd_proc(
 
             WM_CAPTURECHANGED => {
                 if let Some(state) = get_state(hwnd) {
+                    state.scrollbar_drag = None;
+                }
+                if let Some(state) = get_state(hwnd) {
                     if let Some(capture) = state.terminal_mouse.take() {
                         send_mouse(
                             state,
@@ -1325,6 +1435,17 @@ unsafe extern "system" fn wnd_proc(
             }
 
             WM_CHAR => {
+                if wparam.0 == 9 && key_modifiers().shift {
+                    if let Some(state) = get_state(hwnd) {
+                        state.selection = None;
+                        state
+                            .sessions
+                            .send(state.tab_strip.active_tab().id, b"\x1b[Z");
+                    }
+
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
                 if wparam.0 == 27 {
                     if let Some(state) = get_state(hwnd) {
                         if state.navigator.open {
@@ -1379,31 +1500,87 @@ unsafe extern "system" fn wnd_proc(
                 LRESULT(0)
             }
 
-            WM_KEYDOWN => {
-                let bytes: Option<&[u8]> = match wparam.0 {
-                    0x25 => Some(b"\x1b[D"),  // Left
-                    0x26 => Some(b"\x1b[A"),  // Up
-                    0x27 => Some(b"\x1b[C"),  // Right
-                    0x28 => Some(b"\x1b[B"),  // Down
-                    0x24 => Some(b"\x1b[H"),  // Home
-                    0x23 => Some(b"\x1b[F"),  // End
-                    0x2E => Some(b"\x1b[3~"), // Delete
-                    0x21 => Some(b"\x1b[5~"), // Page Up
-                    0x22 => Some(b"\x1b[6~"), // Page Down
-                    _ => None,
-                };
+            WM_KEYDOWN | 0x0104 => {
+                let mut modifiers = key_modifiers();
 
-                if let Some(bytes) = bytes {
-                    if let Some(state) = get_state(hwnd) {
-                        state.sessions.send(state.tab_strip.active_tab().id, bytes);
+                if msg == 0x0104 && (lparam.0 & (1 << 29)) != 0 {
+                    modifiers.alt = true;
+                }
+
+                // Preserve the native Alt+F4 window action.
+                if modifiers.alt && wparam.0 == 0x73 {
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
+
+                if let Some(state) = get_state(hwnd) {
+                    let id = state.tab_strip.active_tab().id;
+
+                    // Classic local scrollback shortcuts.
+                    if modifiers.shift
+                        && !modifiers.ctrl
+                        && !modifiers.alt
+                        && matches!(wparam.0, 0x21 | 0x22)
+                        && state.sessions.scroll_info(id).is_some()
+                    {
+                        let rows = i32::from(state.terminal_size.rows).saturating_sub(1).max(1);
+
+                        let lines = if wparam.0 == 0x21 { rows } else { -rows };
+
+                        state.selection = None;
+                        state.sessions.scroll(id, lines);
+
+                        let _ = InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
                     }
 
-                    return LRESULT(0);
+                    let application_cursor = state.sessions.application_cursor(id);
+
+                    if let Some(bytes) =
+                        crate::keyboard::encode(wparam.0, modifiers, application_cursor)
+                    {
+                        state.selection = None;
+                        state.sessions.send(id, &bytes);
+
+                        let _ = InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
                 }
 
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
 
+            // WM_SYSCHAR: Alt-modified character input.
+            0x0106 => {
+                // Keep the Windows system menu shortcut.
+                if wparam.0 == 32 || (lparam.0 & (1 << 29)) == 0 {
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
+
+                if let Some(state) = get_state(hwnd) {
+                    let unit = wparam.0 as u16;
+
+                    let text = if (0xD800..=0xDBFF).contains(&unit) {
+                        state.pending_surrogate = Some(unit);
+                        None
+                    } else if let Some(high) = state.pending_surrogate.take() {
+                        Some(String::from_utf16_lossy(&[high, unit]))
+                    } else {
+                        Some(String::from_utf16_lossy(&[unit]))
+                    };
+
+                    if let Some(text) = text {
+                        let mut bytes = vec![0x1b];
+                        bytes.extend_from_slice(text.as_bytes());
+
+                        state.selection = None;
+                        state.sessions.send(state.tab_strip.active_tab().id, &bytes);
+
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
+
+                LRESULT(0)
+            }
             // WM_MOUSEWHEEL
             0x020A => {
                 let mut point = POINT {
@@ -1426,6 +1603,25 @@ unsafe extern "system" fn wnd_proc(
                         state.navigator.scroll(&state.tab_strip, client, dpi, delta);
                         let _ = InvalidateRect(hwnd, None, false);
                         return LRESULT(0);
+                    }
+                }
+
+                if point.y >= dpi.px(TITLEBAR_HEIGHT)
+                    && point.y < client.bottom
+                    && point.x >= 0
+                    && point.x < client.right
+                    && delta != 0
+                {
+                    if let Some(state) = get_state(hwnd) {
+                        let steps = (delta.abs() / 120).max(1) * 3;
+                        let lines = steps * delta.signum();
+                        let id = state.tab_strip.active_tab().id;
+
+                        if state.sessions.scroll(id, lines) {
+                            state.selection = None;
+                            let _ = InvalidateRect(hwnd, None, false);
+                            return LRESULT(0);
+                        }
                     }
                 }
 
@@ -1575,6 +1771,14 @@ unsafe fn paint_window(hwnd: HWND) {
 
         // 4. 系统三按钮悬停背景与矢量图标
         if let Some(state) = get_state(hwnd) {
+            let id = state.tab_strip.active_tab().id;
+
+            if let Some(info) = state.sessions.scroll_info(id) {
+                if let Some(geometry) = crate::scrollbar::Geometry::new(client, dpi, info) {
+                    geometry.paint(hdc, state.scrollbar_drag.is_some());
+                }
+            }
+
             state.navigator.paint(hdc, &state.tab_strip, client, dpi);
         }
 

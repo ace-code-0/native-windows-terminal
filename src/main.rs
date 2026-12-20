@@ -1,12 +1,14 @@
 // src/main.rs
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod clipboard;
 mod ime;
 mod selection;
 
+mod keyboard;
 mod mouse;
 mod navigator;
+mod scrollbar;
 mod session;
 mod tabs;
 mod terminal;
